@@ -1,0 +1,93 @@
+"""Evict backed-up videos when the media disk crosses the high-water mark.
+
+Sidecars stay on disk (``never_evict``). A video is eligible only when every
+required copy is verified and at least one verified copy is still in the library.
+"""
+
+from __future__ import annotations
+
+import logging
+import shutil
+from pathlib import Path
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session, selectinload
+
+from jellytape.catalog import has_in_library_verified_copy, verified_copy_numbers
+from jellytape.config import AppConfig
+from jellytape.jellyfin_client import JellyfinClient
+from jellytape.models import FileCategory, InventoryStatus, MediaInventory, MediaTapeLocation
+from jellytape.placeholders import apply_tape_badge, install_placeholder
+from jellytape.util import utcnow
+
+logger = logging.getLogger(__name__)
+
+
+def disk_usage_percent(path: str) -> float:
+    usage = shutil.disk_usage(path)
+    if usage.total <= 0:
+        return 0.0
+    return 100.0 * usage.used / usage.total
+
+
+def next_eviction_candidate(session: Session, redundancy: int) -> MediaInventory | None:
+    items = session.scalars(
+        select(MediaInventory)
+        .where(
+            MediaInventory.never_evict.is_(False),
+            MediaInventory.file_category == FileCategory.video,
+            MediaInventory.status == InventoryStatus.online_backed_up,
+        )
+        .options(selectinload(MediaInventory.locations).selectinload(MediaTapeLocation.tape))
+    ).all()
+    now = utcnow()
+    eligible: list[MediaInventory] = []
+    for item in items:
+        if item.pin_until is not None and item.pin_until > now:
+            continue
+        if len(verified_copy_numbers(item)) < redundancy:
+            continue
+        if not has_in_library_verified_copy(item):
+            continue
+        eligible.append(item)
+    eligible.sort(key=lambda item: (item.last_accessed or item.created_at, item.created_at, item.id))
+    return eligible[0] if eligible else None
+
+
+def evict_one(session: Session, item: MediaInventory, config: AppConfig, client: JellyfinClient | None) -> None:
+    path = Path(item.local_path)
+    item.status = InventoryStatus.archived
+    session.flush()
+    try:
+        install_placeholder(path, f"Archived on LTO tape. Restore to watch. {path.name}")
+    except Exception:
+        item.status = InventoryStatus.online_backed_up
+        raise
+    try:
+        apply_tape_badge(item, config)
+    except Exception:
+        logger.exception("could not badge poster for inventory %s", item.id)
+    if client is not None and item.jellyfin_item_id:
+        try:
+            client.refresh_item(item.jellyfin_item_id)
+        except Exception:
+            logger.exception("jellyfin refresh failed for %s", item.jellyfin_item_id)
+    logger.info("evicted %s", item.local_path)
+
+
+def evict_until_safe(
+    session: Session,
+    config: AppConfig,
+    client: JellyfinClient | None = None,
+    usage_fn=None,
+) -> list[int]:
+    usage_fn = usage_fn or (lambda: disk_usage_percent(config.cache.disk_path))
+    evicted: list[int] = []
+    while usage_fn() >= config.cache.high_water_mark:
+        item = next_eviction_candidate(session, config.tape.redundancy_count)
+        if item is None:
+            break
+        evict_one(session, item, config, client)
+        evicted.append(item.id)
+        session.flush()
+    return evicted

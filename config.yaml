@@ -1,0 +1,68 @@
+# JellyTape — native HSM daemon (venv + uvicorn, no Docker).
+# Production tape hosts run this on Linux with mtx and ltfs.
+# dry_run: true uses an on-disk cartridge simulator so the daemon
+# can be developed on a machine without a library attached.
+
+redundancy_count: 2
+drive_count: 1
+high_water_mark: 85
+staging_dir: ./data/staging
+safety_buffer_bytes: 524288000
+
+server:
+  host: 127.0.0.1
+  port: 8787
+  admin_token: ""
+
+database:
+  path: ./data/jellytape.db
+
+jellyfin:
+  base_url: http://127.0.0.1:8096
+  api_key: ""
+  webhook_token: ""
+  library_paths:
+    - D:/Media/Movies
+    - D:/Media/TV Shows
+  # Optional prefix map when Jellyfin reports a different path than this host.
+  path_rewrites: []
+  # - from: "/media/"
+  #   to: "D:/Media/"
+
+tape:
+  dry_run: true
+  changer_device: /dev/sg0
+  mtx_bin: mtx
+  ltfs_bin: ltfs
+  umount_bin: umount
+  capacity_bytes: 12000000000000
+  staging_batch_bytes: 8589934592
+  simulator_root: ./data/sim-library
+  drives:
+    - device: /dev/nst0
+      mount_point: /mnt/ltfs0
+    - device: /dev/nst1
+      mount_point: /mnt/ltfs1
+  simulated_tapes:
+    - barcode: P00001L8
+      slot: 1
+      copy_role: primary
+    - barcode: M00001L8
+      slot: 2
+      copy_role: mirror
+    - barcode: M00002L8
+      slot: 3
+      copy_role: mirror
+
+cache:
+  disk_path: D:/Media
+  user_restore_pin_hours: 48
+  lookahead_pin_hours: 48
+  extend_online_pin_hours: 24
+  prefetch_pin_hours: 24
+  progress_threshold: 50
+
+worker:
+  enabled: true
+  poll_interval_seconds: 5
+  eviction_interval_seconds: 60
