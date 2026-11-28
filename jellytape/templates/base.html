@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}JellyTape{% endblock %}</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/htmx.org@2.0.4"></script>
+</head>
+<body class="min-h-screen bg-stone-950 text-stone-100">
+  <header class="border-b border-stone-800 bg-stone-950/90">
+    <div class="mx-auto flex max-w-5xl items-center gap-6 px-4 py-4">
+      <a href="/" class="text-lg font-semibold tracking-wide text-amber-200">JellyTape</a>
+      <nav class="flex gap-4 text-sm">
+        <a href="/" class="{% if active == 'dashboard' %}text-amber-300{% else %}text-stone-400{% endif %}">Dashboard</a>
+        <a href="/tapes" class="{% if active == 'tapes' %}text-amber-300{% else %}text-stone-400{% endif %}">Tapes</a>
+        <a href="/settings" class="{% if active == 'settings' %}text-amber-300{% else %}text-stone-400{% endif %}">Settings</a>
+      </nav>
+      <span class="ml-auto font-mono text-xs uppercase tracking-widest text-stone-500">{{ changer_mode }}</span>
+    </div>
+  </header>
+  <main class="mx-auto max-w-5xl px-4 py-6">
+    {% if notice %}
+    <p class="mb-4 rounded border border-emerald-800 bg-emerald-950 px-3 py-2 text-sm text-emerald-100">{{ notice }}</p>
+    {% endif %}
+    {% if error %}
+    <p class="mb-4 rounded border border-red-800 bg-red-950 px-3 py-2 text-sm text-red-100">{{ error }}</p>
+    {% endif %}
+    {% block body %}{% endblock %}
+  </main>
+</body>
+</html>

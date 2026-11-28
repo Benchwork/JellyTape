@@ -4,8 +4,11 @@ After=network.target
 
 [Service]
 Type=simple
-WorkingDirectory=/opt/jellytape
-Environment=JELLYTAPE_CONFIG=/opt/jellytape/config.yaml
+User=jellytape
+Group=jellytape
+WorkingDirectory=/var/lib/jellytape
+Environment=PYTHONPATH=/opt/jellytape
+Environment=JELLYTAPE_CONFIG=/etc/jellytape/config.yaml
 ExecStart=/opt/jellytape/.venv/bin/python -m jellytape
 Restart=on-failure
 RestartSec=5

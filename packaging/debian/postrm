@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+
+if command -v systemctl >/dev/null 2>&1; then
+    systemctl daemon-reload || true
+fi
+
+if [ "${1:-}" = purge ]; then
+    deluser --system jellytape >/dev/null 2>&1 || true
+    rm -rf /var/lib/jellytape /opt/jellytape/.venv
+fi
+
+exit 0

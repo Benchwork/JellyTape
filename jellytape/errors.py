@@ -21,5 +21,13 @@ class TapeNotInLibrary(JellyTapeError):
     """The requested barcode is not currently in the library."""
 
 
+class TapeNotInserted(JellyTapeError):
+    """A standalone drive is waiting for the operator to insert this cartridge."""
+
+    def __init__(self, barcode: str):
+        self.barcode = barcode
+        super().__init__(f"insert tape {barcode}")
+
+
 class DriveError(JellyTapeError):
     """A changer or LTFS command failed."""

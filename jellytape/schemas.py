@@ -26,3 +26,12 @@ class ExportRequest(BaseModel):
 class TapeMarkRequest(BaseModel):
     barcode: str
     status: str
+
+
+class ConfirmTapeRequest(BaseModel):
+    barcode: str | None = None
+
+
+class FormatTapeRequest(BaseModel):
+    barcode: str
+    copy_role: str | None = None

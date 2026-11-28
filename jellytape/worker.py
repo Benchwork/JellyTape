@@ -11,9 +11,11 @@ from sqlalchemy import select
 from jellytape.catalog import recover_stuck_jobs
 from jellytape.config import AppConfig
 from jellytape.db import session_scope
+from jellytape.errors import TapeNotInserted
 from jellytape.eviction import evict_until_safe
 from jellytape.jellyfin_client import JellyfinClient
 from jellytape.models import InventoryStatus, Job, JobStatus, JobType
+from jellytape.notify import notify_tape_needed
 from jellytape.tape_driver import LibrarySession
 from jellytape.transfer import Transfer
 
@@ -83,7 +85,16 @@ class Worker:
             steps += 1
         return steps
 
+    def attach_driver(self, driver) -> None:
+        with self.library_lock:
+            self.mounts.close()
+            self.driver = driver
+            self.mounts = LibrarySession(driver)
+            self.transfer.mounts = self.mounts
+
     def process_one(self) -> bool:
+        if not self._tape_is_ready():
+            return False
         with session_scope() as session:
             job = self._select_job(session)
             if job is None:
@@ -106,6 +117,10 @@ class Worker:
                     drained = self.transfer.rebuild_batch(job_id)
                     if drained:
                         self._sticky_on = False
+        except TapeNotInserted as exc:
+            logger.info("job %s waiting for tape %s", job_id, exc.barcode)
+            self._mark_waiting(job_id, exc.barcode)
+            return True
         except Exception:
             logger.exception("job %s (%s) failed", job_id, job_type.value)
             if job_type == JobType.mirror_rebuild:
@@ -113,6 +128,50 @@ class Worker:
             else:
                 self._fail_job(job_id)
         return True
+
+    def _tape_is_ready(self) -> bool:
+        """Hold the single drive while a cartridge is still out of the drive."""
+        with session_scope() as session:
+            waiting = session.scalars(
+                select(Job)
+                .where(Job.status == JobStatus.waiting_for_tape)
+                .order_by(Job.priority, Job.created_at, Job.id)
+            ).first()
+            if waiting is None:
+                return True
+            expected = waiting.expected_barcode
+            job_id = waiting.id
+        label = None
+        if hasattr(self.driver, "current_label"):
+            try:
+                label = self.driver.current_label()
+            except Exception:
+                logger.exception("tape label probe failed")
+        if not expected or label != expected:
+            return False
+        with session_scope() as session:
+            job = session.get(Job, job_id)
+            if job is not None and job.status == JobStatus.waiting_for_tape:
+                job.status = JobStatus.pending
+                job.detail = None
+        if hasattr(self.driver, "alert"):
+            self.driver.alert = None
+        return True
+
+    def _mark_waiting(self, job_id: int, barcode: str) -> None:
+        notify = False
+        with session_scope() as session:
+            job = session.get(Job, job_id)
+            if job is None or job.status == JobStatus.completed:
+                return
+            notify = not (job.status == JobStatus.waiting_for_tape and job.expected_barcode == barcode)
+            job.status = JobStatus.waiting_for_tape
+            job.expected_barcode = barcode
+            job.detail = f"Insert tape {barcode}"
+        if hasattr(self.driver, "request_tape"):
+            self.driver.request_tape(barcode)
+        if notify:
+            notify_tape_needed(self.config, barcode)
 
     def _select_job(self, session) -> Job | None:
         job = session.scalars(

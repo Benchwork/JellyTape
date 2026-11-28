@@ -1,0 +1,17 @@
+<div id="drives" hx-get="/partials/drives" hx-trigger="every 3s" hx-swap="outerHTML" class="rounded-lg border border-stone-800 bg-stone-900 p-4">
+  <h2 class="text-sm font-semibold uppercase tracking-widest text-stone-400">Drives</h2>
+  <ul class="mt-3 space-y-2">
+    {% for drive in drives %}
+    <li class="flex items-center justify-between rounded border border-stone-800 px-3 py-2 font-mono text-sm">
+      <span>Drive {{ drive.index }}</span>
+      {% if drive.barcode %}
+      <span class="text-amber-200">{{ drive.barcode }}</span>
+      {% elif drive.error %}
+      <span class="text-red-300">{{ drive.error }}</span>
+      {% else %}
+      <span class="text-stone-500">empty</span>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+</div>

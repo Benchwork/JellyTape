@@ -381,7 +381,51 @@ def retry_failed_jobs(session: Session) -> int:
     jobs = session.scalars(select(Job).where(Job.status == JobStatus.failed)).all()
     for job in jobs:
         job.status = JobStatus.pending
+        job.detail = None
+        job.expected_barcode = None
     return len(jobs)
+
+
+def cancel_job(session: Session, job_id: int) -> str:
+    job = session.get(Job, job_id)
+    if job is None:
+        raise KeyError(job_id)
+    if job.status == JobStatus.processing:
+        raise RuntimeError("job is already running")
+    if job.status == JobStatus.completed:
+        raise RuntimeError("job is already finished")
+    job.status = JobStatus.failed
+    job.detail = "cancelled"
+    item = job.inventory
+    if job.job_type == JobType.restore and item.status in (
+        InventoryStatus.queued_restore,
+        InventoryStatus.restoring,
+    ):
+        item.status = InventoryStatus.archived
+    return "cancelled"
+
+
+def retry_job(session: Session, job_id: int) -> str:
+    job = session.get(Job, job_id)
+    if job is None:
+        raise KeyError(job_id)
+    if job.status != JobStatus.failed:
+        raise RuntimeError("only failed jobs can be retried")
+    job.status = JobStatus.pending
+    job.detail = None
+    job.expected_barcode = None
+    return "pending"
+
+
+def release_waiting_jobs(session: Session, barcode: str) -> int:
+    jobs = session.scalars(select(Job).where(Job.status == JobStatus.waiting_for_tape)).all()
+    released = 0
+    for job in jobs:
+        if job.expected_barcode in (None, "", barcode):
+            job.status = JobStatus.pending
+            job.detail = None
+            released += 1
+    return released
 
 
 def pin_for(hours: int, now: datetime | None = None) -> datetime:

@@ -1,0 +1,64 @@
+# Packaged defaults. Edit /etc/jellytape/config.yaml on the tape host.
+# changer_mode: dry_run | standalone | library
+
+redundancy_count: 2
+drive_count: 1
+high_water_mark: 85
+staging_dir: /var/lib/jellytape/staging
+safety_buffer_bytes: 1073741824
+changer_mode: dry_run
+ntfy_webhook_url: ""
+data_dir: /var/lib/jellytape
+
+server:
+  host: 127.0.0.1
+  port: 8787
+  admin_token: ""
+
+database:
+  path: /var/lib/jellytape/jellytape.db
+
+jellyfin:
+  base_url: http://127.0.0.1:8096
+  api_key: ""
+  webhook_token: ""
+  library_paths: []
+  path_rewrites: []
+
+tape:
+  dry_run: true
+  changer_mode: dry_run
+  changer_device: /dev/sg0
+  drive_device: /dev/nst0
+  mtx_bin: mtx
+  ltfs_bin: ltfs
+  umount_bin: umount
+  mkltfs_bin: mkltfs
+  capacity_bytes: 12000000000000
+  staging_batch_bytes: 8589934592
+  simulator_root: /var/lib/jellytape/sim-library
+  drives:
+    - device: /dev/nst0
+      mount_point: /mnt/ltfs0
+    - device: /dev/nst1
+      mount_point: /mnt/ltfs1
+  simulated_tapes:
+    - barcode: P00001L8
+      slot: 1
+      copy_role: primary
+    - barcode: M00001L8
+      slot: 2
+      copy_role: mirror
+
+cache:
+  disk_path: /var/lib/jellytape
+  user_restore_pin_hours: 48
+  lookahead_pin_hours: 48
+  extend_online_pin_hours: 24
+  prefetch_pin_hours: 24
+  progress_threshold: 50
+
+worker:
+  enabled: true
+  poll_interval_seconds: 5
+  eviction_interval_seconds: 60

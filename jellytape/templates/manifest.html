@@ -1,0 +1,6 @@
+{% extends "base.html" %}
+{% block title %}{{ barcode }} · JellyTape{% endblock %}
+{% block body %}
+<p class="mb-3 text-sm text-stone-400"><a class="text-amber-300" href="/tapes">Tapes</a> / <span class="font-mono">{{ barcode }}</span></p>
+<pre class="overflow-auto rounded-lg border border-stone-800 bg-stone-900 p-4 font-mono text-xs leading-5 text-stone-200">{{ manifest }}</pre>
+{% endblock %}

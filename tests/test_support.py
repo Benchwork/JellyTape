@@ -77,6 +77,9 @@ def test_config_yaml_knobs():
     assert cfg.tape.redundancy_count == 2
     assert cfg.tape.drive_count == 1
     assert cfg.cache.high_water_mark == 85
-    assert cfg.tape.safety_buffer_bytes == 524288000
+    assert cfg.tape.safety_buffer_bytes == 1073741824
     assert cfg.tape.staging_dir.endswith("staging")
+    assert cfg.tape.changer_mode == "dry_run"
     assert cfg.tape.dry_run is True
+    assert cfg.tape.drive_device == "/dev/nst0"
+    assert cfg.ntfy_webhook_url == ""

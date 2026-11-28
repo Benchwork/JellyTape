@@ -9,14 +9,32 @@ from pathlib import Path
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 
 from jellytape import __version__
-from jellytape.catalog import apply_sync, plan_mirror_rebuilds, retry_failed_jobs, vault_tapes
-from jellytape.config import AppConfig, ensure_dirs, validate_config
+from jellytape.catalog import (
+    apply_sync,
+    cancel_job,
+    plan_mirror_rebuilds,
+    release_waiting_jobs,
+    retry_failed_jobs,
+    retry_job,
+    vault_tapes,
+)
+from jellytape.config import AppConfig, ensure_dirs, resolved_changer_mode, validate_config
 from jellytape.db import init_db, session_scope
+from jellytape.errors import DriveError
 from jellytape.ingest import ingest_library
 from jellytape.jellyfin_client import JellyfinClient
 from jellytape.models import Job, JobStatus, MediaInventory, Tape
-from jellytape.schemas import ExportRequest, IngestRequest, SyncRequest, TapeMarkRequest, VaultRequest
+from jellytape.schemas import (
+    ConfirmTapeRequest,
+    ExportRequest,
+    FormatTapeRequest,
+    IngestRequest,
+    SyncRequest,
+    TapeMarkRequest,
+    VaultRequest,
+)
 from jellytape.tape_driver import build_driver
+from jellytape.ui import register_ui
 from jellytape.webhooks import handle_webhook
 from jellytape.worker import Worker
 from sqlalchemy import select
@@ -65,6 +83,8 @@ def _job_dict(job: Job) -> dict:
         "priority": job.priority,
         "status": _enum(job.status),
         "created_at": job.created_at.isoformat() + "Z" if job.created_at else None,
+        "expected_barcode": job.expected_barcode,
+        "detail": job.detail,
     }
 
 
@@ -138,10 +158,6 @@ def create_app(config: AppConfig, driver=None) -> FastAPI:
         if x_webhook_token != expected and bearer != expected:
             raise HTTPException(status_code=401, detail="unauthorized")
 
-    @app.get("/")
-    def root() -> dict:
-        return {"service": "jellytape", "version": __version__, "dry_run": config.tape.dry_run}
-
     @app.get("/health")
     def health() -> dict:
         with session_scope() as session:
@@ -151,6 +167,7 @@ def create_app(config: AppConfig, driver=None) -> FastAPI:
             "status": "ok",
             "version": __version__,
             "dry_run": config.tape.dry_run,
+            "changer_mode": resolved_changer_mode(config),
             "drive_count": config.tape.drive_count,
             "redundancy_count": config.tape.redundancy_count,
             "tapes": tapes,
@@ -193,6 +210,35 @@ def create_app(config: AppConfig, driver=None) -> FastAPI:
                 tape.in_library = False
             return _tape_dict(tape)
 
+    @app.post("/admin/tapes/confirm-inserted", dependencies=[Depends(require_admin)])
+    def confirm_inserted(payload: ConfirmTapeRequest | None = None) -> dict:
+        driver = app.state.driver
+        if not hasattr(driver, "confirm_inserted"):
+            raise HTTPException(status_code=400, detail="confirm is only used in standalone mode")
+        barcode = payload.barcode if payload else None
+        try:
+            mounted = driver.confirm_inserted(barcode)
+        except DriveError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        with session_scope() as session:
+            released = release_waiting_jobs(session, mounted)
+        return {"barcode": mounted, "requeued": released}
+
+    @app.post("/admin/tapes/format", dependencies=[Depends(require_admin)])
+    def format_tape(payload: FormatTapeRequest) -> dict:
+        driver = app.state.driver
+        if not hasattr(driver, "format_blank"):
+            raise HTTPException(status_code=400, detail="format is only used in standalone mode")
+        try:
+            driver.format_blank(payload.barcode)
+            with app.state.worker.library_lock:
+                snapshot = driver.refresh_status()
+        except DriveError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        with session_scope() as session:
+            synced = apply_sync(session, snapshot, config, forced_role=payload.copy_role)
+        return {"barcode": payload.barcode, "sync": synced}
+
     @app.get("/admin/tapes", dependencies=[Depends(require_admin)])
     def list_tapes() -> list[dict]:
         with session_scope() as session:
@@ -229,6 +275,26 @@ def create_app(config: AppConfig, driver=None) -> FastAPI:
         with session_scope() as session:
             return {"requeued": retry_failed_jobs(session)}
 
+    @app.post("/admin/jobs/{job_id}/cancel", dependencies=[Depends(require_admin)])
+    def cancel(job_id: int) -> dict:
+        try:
+            with session_scope() as session:
+                return {"status": cancel_job(session, job_id)}
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="unknown job") from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post("/admin/jobs/{job_id}/retry", dependencies=[Depends(require_admin)])
+    def retry_one(job_id: int) -> dict:
+        try:
+            with session_scope() as session:
+                return {"status": retry_job(session, job_id)}
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="unknown job") from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
     @app.get("/admin/inventory", dependencies=[Depends(require_admin)])
     def list_inventory(limit: int = 500) -> list[dict]:
         with session_scope() as session:
@@ -242,4 +308,5 @@ def create_app(config: AppConfig, driver=None) -> FastAPI:
         with session_scope() as session:
             return handle_webhook(session, config, payload)
 
+    register_ui(app)
     return app

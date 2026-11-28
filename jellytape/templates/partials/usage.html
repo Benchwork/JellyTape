@@ -1,0 +1,10 @@
+<div id="usage" hx-get="/partials/usage" hx-trigger="every 3s" hx-swap="outerHTML" class="rounded-lg border border-stone-800 bg-stone-900 p-4">
+  <div class="flex items-baseline justify-between text-sm">
+    <h2 class="font-semibold uppercase tracking-widest text-stone-400">Cache disk</h2>
+    <span class="font-mono">{{ "%.1f"|format(usage) }}%</span>
+  </div>
+  <div class="mt-3 h-3 overflow-hidden rounded bg-stone-800">
+    <div class="h-3 rounded {% if usage >= high_water %}bg-red-500{% else %}bg-amber-400{% endif %}" style="width: {{ usage }}%"></div>
+  </div>
+  <p class="mt-2 text-xs text-stone-500">High water {{ high_water }}% · {{ disk_path }}</p>
+</div>

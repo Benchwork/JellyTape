@@ -61,6 +61,7 @@ class JobType(str, enum.Enum):
 class JobStatus(str, enum.Enum):
     pending = "pending"
     processing = "processing"
+    waiting_for_tape = "waiting_for_tape"
     completed = "completed"
     failed = "failed"
 
@@ -170,5 +171,7 @@ class Job(Base):
     priority: Mapped[int] = mapped_column(Integer, nullable=False, default=4)
     status: Mapped[JobStatus] = mapped_column(_enum(JobStatus), nullable=False, default=JobStatus.pending)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+    expected_barcode: Mapped[str | None] = mapped_column(String, nullable=True)
+    detail: Mapped[str | None] = mapped_column(String, nullable=True)
 
     inventory: Mapped[MediaInventory] = relationship(back_populates="jobs")

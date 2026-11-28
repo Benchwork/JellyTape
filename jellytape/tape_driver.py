@@ -9,13 +9,14 @@ from __future__ import annotations
 
 import json
 import logging
+import shutil
 import subprocess
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from jellytape.config import AppConfig
-from jellytape.errors import DriveError, TapeNotInLibrary
+from jellytape.config import AppConfig, resolved_changer_mode
+from jellytape.errors import DriveError, TapeNotInLibrary, TapeNotInserted
 
 logger = logging.getLogger(__name__)
 
@@ -463,7 +464,199 @@ class LibrarySession:
         self.release(None)
 
 
-def build_driver(config: AppConfig) -> RealTapeDriver | SimulatedTapeDriver:
-    if config.tape.dry_run:
+class StandaloneTapeDriver:
+    """One external drive and no robotic changer.
+
+    ``mtx`` is never called. The cartridge in ``drive_device`` is the whole
+    library. When the mounted LTFS volume name is not the barcode a job needs,
+    ``load`` raises ``TapeNotInserted`` and the worker waits. With no device
+    node (Windows, tests), the same rules run against directories under
+    ``simulator_root/standalone``.
+    """
+
+    def __init__(self, config: AppConfig):
+        self.config = config
+        self._lock = threading.RLock()
+        self.root = Path(config.tape.simulator_root) / "standalone"
+        self.root.mkdir(parents=True, exist_ok=True)
+        device = (config.tape.drive_device or "").strip()
+        if not device and config.tape.drives:
+            device = config.tape.drives[0].device
+        self.device = device or "/dev/nst0"
+        mount = config.tape.drives[0].mount_point if config.tape.drives else "/mnt/ltfs0"
+        self.mount_point = Path(mount)
+        self.hardware = Path(self.device).exists()
+        self._label: str | None = None
+        self._mounted = False
+        self.alert: str | None = None
+        self.expected_barcode: str | None = None
+
+    def current_label(self) -> str | None:
+        with self._lock:
+            if self.hardware:
+                found = self._barcode_from_mount()
+                if found is None and self.expected_barcode and not self._mounted:
+                    try:
+                        self._mount_hardware()
+                        found = self._barcode_from_mount()
+                    except DriveError:
+                        logger.info("standalone drive has no mounted LTFS volume yet")
+                        found = None
+                if found:
+                    self._label = found
+                    if self.expected_barcode == found:
+                        self.alert = None
+            return self._label
+
+    def request_tape(self, barcode: str) -> None:
+        with self._lock:
+            self.expected_barcode = barcode
+            if self._label == barcode:
+                self.alert = None
+                return
+            self.alert = f"Insert tape {barcode}"
+
+    def confirm_inserted(self, barcode: str | None = None) -> str:
+        with self._lock:
+            if self.hardware:
+                probed = self._barcode_from_mount()
+                if probed is None:
+                    try:
+                        self._mount_hardware()
+                        probed = self._barcode_from_mount()
+                    except DriveError:
+                        probed = None
+                if probed:
+                    if barcode and probed != barcode:
+                        raise DriveError(f"mounted volume is {probed}, expected {barcode}")
+                    self._label = probed
+                    self.alert = None
+                    self.expected_barcode = None
+                    return probed
+                if not barcode:
+                    raise DriveError("LTFS volume label was not detected; enter the barcode to confirm")
+            label = (barcode or self.expected_barcode or "").strip()
+            if not label:
+                raise DriveError("barcode is required")
+            (self.root / "tapes" / label).mkdir(parents=True, exist_ok=True)
+            self._label = label
+            self.alert = None
+            self.expected_barcode = None
+            return label
+
+    def format_blank(self, barcode: str) -> None:
+        barcode = barcode.strip()
+        if not barcode:
+            raise DriveError("barcode is required")
+        with self._lock:
+            if self.hardware:
+                _run(
+                    [self.config.tape.mkltfs_bin, "-d", self.device, "-s", barcode, "-n", barcode, "-f"],
+                    timeout=3600,
+                )
+            dest = self.root / "tapes" / barcode
+            if dest.exists() and not self.hardware:
+                shutil.rmtree(dest)
+            dest.mkdir(parents=True, exist_ok=True)
+            (dest / "TAPE_MANIFEST.txt").write_text(
+                f"JellyTape LTFS volume\nBarcode: {barcode}\nRole: blank\n",
+                encoding="utf-8",
+            )
+            self._label = barcode
+            self._mounted = False
+            self.alert = None
+            self.expected_barcode = None
+
+    def eject(self) -> None:
+        with self._lock:
+            self.unmount(0)
+            self._label = None
+            self._mounted = False
+
+    def refresh_status(self) -> LibrarySnapshot:
+        with self._lock:
+            label = self.current_label()
+            snapshot = LibrarySnapshot()
+            snapshot.drives.append(DriveInfo(index=0, barcode=label))
+            if label:
+                snapshot.slots.append(SlotInfo(slot=1, barcode=label))
+            return snapshot
+
+    def loaded_barcode(self, drive_index: int) -> str | None:
+        del drive_index
+        with self._lock:
+            return self._label if self._mounted else None
+
+    def load(self, barcode: str, drive_index: int) -> None:
+        del drive_index
+        with self._lock:
+            if self.current_label() == barcode:
+                self.alert = None
+                self.expected_barcode = None
+                return
+            self.request_tape(barcode)
+            raise TapeNotInserted(barcode)
+
+    def unload(self, drive_index: int) -> None:
+        del drive_index
+        with self._lock:
+            self.unmount(0)
+            self._label = None
+            self._mounted = False
+
+    def mount(self, drive_index: int) -> Path:
+        del drive_index
+        with self._lock:
+            if not self._label:
+                raise DriveError("drive is empty")
+            if self.hardware:
+                if not self._mounted:
+                    self._mount_hardware()
+                return self.mount_point
+            path = self.root / "tapes" / self._label
+            path.mkdir(parents=True, exist_ok=True)
+            self._mounted = True
+            return path
+
+    def unmount(self, drive_index: int) -> None:
+        del drive_index
+        with self._lock:
+            if self.hardware and self._mounted:
+                try:
+                    _run([self.config.tape.umount_bin, str(self.mount_point)], timeout=180)
+                except DriveError:
+                    _run(["fusermount", "-u", str(self.mount_point)], timeout=180)
+            self._mounted = False
+
+    def tape_dir(self, barcode: str) -> Path:
+        with self._lock:
+            if self.hardware and self._mounted and self._label == barcode:
+                return self.mount_point
+            return self.root / "tapes" / barcode
+
+    def _mount_hardware(self) -> None:
+        self.mount_point.mkdir(parents=True, exist_ok=True)
+        _run(
+            [self.config.tape.ltfs_bin, "-o", f"devname={self.device}", str(self.mount_point)],
+            timeout=600,
+        )
+        self._mounted = True
+
+    def _barcode_from_mount(self) -> str | None:
+        manifest = self.mount_point / "TAPE_MANIFEST.txt"
+        if not manifest.is_file():
+            return None
+        for line in manifest.read_text(encoding="utf-8", errors="replace").splitlines():
+            if line.lower().startswith("barcode:"):
+                value = line.split(":", 1)[1].strip()
+                return value or None
+        return None
+
+
+def build_driver(config: AppConfig) -> RealTapeDriver | SimulatedTapeDriver | StandaloneTapeDriver:
+    mode = resolved_changer_mode(config)
+    if mode == "dry_run":
         return SimulatedTapeDriver(config)
+    if mode == "standalone":
+        return StandaloneTapeDriver(config)
     return RealTapeDriver(config)

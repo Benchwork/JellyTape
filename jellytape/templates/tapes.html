@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+{% block title %}Tapes · JellyTape{% endblock %}
+{% block body %}
+<div class="space-y-8">
+  {% include "partials/banner.html" %}
+
+  <section class="flex flex-wrap items-center gap-2">
+    <form method="post" action="/ui/sync"><button class="rounded border border-stone-700 px-3 py-2 text-sm" type="submit">Sync inventory</button></form>
+    <form method="post" action="/ui/rebuild-mirrors"><button class="rounded border border-amber-700 px-3 py-2 text-sm text-amber-200" type="submit">Rebuild mirrors</button></form>
+  </section>
+
+  <form method="post" action="/ui/vault" class="space-y-3">
+    <div class="overflow-hidden rounded-lg border border-stone-800">
+      <table class="w-full text-left text-sm">
+        <thead class="bg-stone-900 text-xs uppercase tracking-widest text-stone-500">
+          <tr>
+            <th class="px-3 py-2"></th>
+            <th class="px-3 py-2">Barcode</th>
+            <th class="px-3 py-2">Role</th>
+            <th class="px-3 py-2">Status</th>
+            <th class="px-3 py-2">Free</th>
+            <th class="px-3 py-2"></th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for tape in tapes %}
+          <tr class="border-t border-stone-800">
+            <td class="px-3 py-2"><input type="checkbox" name="barcodes" value="{{ tape.barcode }}" {% if tape.copy_role != 'mirror' %}title="Vault is meant for mirror copies"{% endif %}></td>
+            <td class="px-3 py-2 font-mono">{{ tape.barcode }}</td>
+            <td class="px-3 py-2">{{ tape.copy_role }}</td>
+            <td class="px-3 py-2">{{ tape.status }}{% if not tape.in_library %} · out{% endif %}</td>
+            <td class="px-3 py-2 font-mono">{{ tape.free_space }}</td>
+            <td class="px-3 py-2 text-right"><a class="text-amber-300" href="/tapes/{{ tape.barcode }}">Manifest</a></td>
+          </tr>
+          {% else %}
+          <tr><td class="px-3 py-6 text-stone-500" colspan="6">No cartridges registered. Sync the library or format a blank tape.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <button class="rounded bg-stone-100 px-3 py-2 text-sm font-semibold text-stone-950" type="submit">Vault selected tapes</button>
+  </form>
+
+  <section class="grid gap-6 md:grid-cols-2">
+    <form method="post" action="/ui/tapes/format" class="space-y-3 rounded-lg border border-stone-800 bg-stone-900 p-4">
+      <h2 class="text-sm font-semibold uppercase tracking-widest text-stone-400">Format blank tape</h2>
+      <p class="text-sm text-stone-400">Standalone mode runs <span class="font-mono">mkltfs</span> and registers the new barcode. Library and dry-run modes keep using their own inventory.</p>
+      <input name="barcode" required placeholder="B00001L8" class="w-full rounded border border-stone-700 bg-stone-950 px-3 py-2 font-mono text-sm">
+      <button class="rounded bg-amber-400 px-3 py-2 text-sm font-semibold text-stone-950" type="submit">Format blank tape (mkltfs)</button>
+    </form>
+
+    <form method="post" action="/ui/export" class="space-y-3 rounded-lg border border-stone-800 bg-stone-900 p-4">
+      <h2 class="text-sm font-semibold uppercase tracking-widest text-stone-400">Friend export</h2>
+      <p class="text-sm text-stone-400">Dub a series or movie onto spare blanks. This does not change the HSM catalog.</p>
+      <input name="series_name" list="series-names" placeholder="Series or movie name" class="w-full rounded border border-stone-700 bg-stone-950 px-3 py-2 text-sm">
+      <datalist id="series-names">
+        {% for name in series_names %}<option value="{{ name }}"></option>{% endfor %}
+      </datalist>
+      <input name="target_barcodes" placeholder="E00001L8, E00002L8" class="w-full rounded border border-stone-700 bg-stone-950 px-3 py-2 font-mono text-sm">
+      <button class="rounded border border-amber-700 px-3 py-2 text-sm text-amber-200" type="submit">Export to tapes</button>
+    </form>
+  </section>
+</div>
+{% endblock %}

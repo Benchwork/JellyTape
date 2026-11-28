@@ -25,7 +25,7 @@ from jellytape.catalog import (
 )
 from jellytape.config import AppConfig
 from jellytape.db import session_scope
-from jellytape.errors import ChecksumMismatch, FileTooLarge, JellyTapeError, NoTapeAvailable
+from jellytape.errors import ChecksumMismatch, FileTooLarge, JellyTapeError, NoTapeAvailable, TapeNotInserted
 from jellytape.jellyfin_client import JellyfinClient
 from jellytape.manifest import ManifestEntry
 from jellytape.models import (
@@ -223,6 +223,8 @@ class Transfer:
                     self._rebuild_direct(tasks)
                 else:
                     self._rebuild_staged(tasks)
+            except TapeNotInserted:
+                raise
             except Exception:
                 logger.exception("mirror rebuild batch failed for source %s", source)
                 for task in tasks:

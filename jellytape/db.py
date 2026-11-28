@@ -10,7 +10,7 @@ import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from jellytape.models import Base
@@ -34,8 +34,30 @@ def init_db(url: str) -> None:
         cursor.close()
 
     Base.metadata.create_all(engine)
+    _migrate(engine)
     _engine = engine
     _Session = sessionmaker(bind=engine, expire_on_commit=False, autoflush=False, future=True)
+
+
+def _migrate(engine) -> None:
+    """Add columns introduced after the first release without dropping data.
+
+    ``create_all`` will not alter a table that already exists. New installs get
+    the columns from the model; older ``job_queue`` tables gain them here.
+    """
+    if not inspect(engine).has_table("job_queue"):
+        return
+    present = {column["name"] for column in inspect(engine).get_columns("job_queue")}
+    statements = []
+    if "expected_barcode" not in present:
+        statements.append("ALTER TABLE job_queue ADD COLUMN expected_barcode VARCHAR")
+    if "detail" not in present:
+        statements.append("ALTER TABLE job_queue ADD COLUMN detail VARCHAR")
+    if not statements:
+        return
+    with engine.begin() as connection:
+        for statement in statements:
+            connection.execute(text(statement))
 
 
 def reset_db() -> None:

@@ -1,0 +1,9 @@
+<div id="banner" hx-get="/partials/banner" hx-trigger="every 3s" hx-swap="outerHTML">
+  {% if alert %}
+  <div class="rounded-lg border border-amber-400 bg-amber-950 px-4 py-4 shadow-lg shadow-amber-950/40">
+    <p class="text-xs font-semibold uppercase tracking-widest text-amber-300">Insert tape</p>
+    <p class="mt-1 font-mono text-3xl font-semibold text-amber-50">{{ barcode }}</p>
+    <p class="mt-2 text-amber-100">{{ alert }}</p>
+  </div>
+  {% endif %}
+</div>

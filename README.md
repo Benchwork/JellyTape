@@ -16,8 +16,9 @@ The process is a normal Python virtualenv and `uvicorn`. There is no container.
 
 - Python 3.11 or newer.
 - A Jellyfin server and, for dates and library refresh, an API key.
-- For a real library: Linux with `mtx` and LTFS (`ltfs`, `umount`). `drive_count` is 1 or 2.
-- For development, or any machine without a changer: leave `tape.dry_run: true`. Cartridges are directories under `data/sim-library`.
+- For a robotic library: Linux with `mtx` and LTFS (`ltfs`, `umount`). `drive_count` is 1 or 2.
+- For one external drive and no robot: `changer_mode: standalone`. The daemon talks to `drive_device` and asks you to insert each cartridge.
+- For development, or any machine without a drive: `changer_mode: dry_run`. Cartridges are directories under `data/sim-library`.
 
 ## Install and run
 
@@ -33,9 +34,17 @@ Linux:
 sh scripts/start.sh
 ```
 
-Either script creates `.venv`, installs `requirements.txt`, and runs `python -m jellytape`. The API listens on `127.0.0.1:8787`. Interactive docs are at `http://127.0.0.1:8787/docs`.
+Either script creates `.venv`, installs `requirements.txt`, and runs `python -m jellytape`. The operator console and API listen on `127.0.0.1:8787`. Open `http://127.0.0.1:8787/` for the dashboard. Interactive API docs are at `http://127.0.0.1:8787/docs`.
 
-To install it as a service on the tape host, copy the tree to `/opt/jellytape`, create the venv, and install `deploy/jellytape.service`. On Windows the same venv process can be registered with NSSM; the start script has the command.
+On Debian or Ubuntu, install the release package instead of copying the tree by hand:
+
+```sh
+sudo apt install ./jellytape_0.2.0-1_amd64.deb
+```
+
+The package is built for one Python minor version and one CPU architecture (the machine that ran `packaging/build-deb.sh`). It unpacks to `/opt/jellytape`, creates a virtualenv from the bundled wheels, and installs `jellytape.service`. Configuration is `/etc/jellytape/config.yaml`. The catalog and staging files live in `/var/lib/jellytape`. The service runs as the `jellytape` user. `apt purge jellytape` removes that catalog directory. Rebuild the package with `sh packaging/build-deb.sh` on a Debian or Ubuntu host that has `python3-pip` and `dpkg-deb`.
+
+On Windows the same venv process can be registered with NSSM; the start script has the command.
 
 Set `server.admin_token` in `config.yaml` before exposing the port beyond localhost. Admin routes then require the header `X-Admin-Token`. Leave it empty on a trusted local socket.
 
@@ -49,13 +58,16 @@ Set `server.admin_token` in `config.yaml` before exposing the port beyond localh
 | `drive_count` | `1` | `1` stages Mirror rebuilds on disk and swaps cartridges. `2` copies between two mounted LTFS drives. |
 | `high_water_mark` | `85` | Evict videos when `cache.disk_path` usage reaches this percent. |
 | `staging_dir` | `./data/staging` | SSD scratch space for single-drive rebuilds and exports of archived files. |
-| `safety_buffer_bytes` | `524288000` | Free space that must remain after a file. If the file does not fit, the cartridge is marked full and the file starts on the next one. |
+| `safety_buffer_bytes` | `1073741824` (1 GiB) | Free space that must remain after a file. If the file does not fit, the cartridge is marked full and the file starts on the next one. |
 | `jellyfin.library_paths` | | One entry per Jellyfin library root, such as `D:/Media/TV Shows`. The folder name is kept on tape. |
 | `jellyfin.api_key` | | Used for `DateCreated`, `LastPlayedDate`, and `POST /Items/{id}/Refresh`. |
 | `jellyfin.path_rewrites` | `[]` | Map a path prefix Jellyfin reports onto the local path. |
 | `jellyfin.webhook_token` | | If set, webhooks must send `X-Webhook-Token` or `Authorization: Bearer`. |
-| `tape.dry_run` | `true` | Use the on-disk simulator instead of `mtx` and `ltfs`. |
-| `tape.changer_device` | `/dev/sg0` | Changer device passed to `mtx -f`. |
+| `changer_mode` | `dry_run` | `dry_run` simulates the library. `standalone` is one external drive and skips `mtx`. `library` uses `mtx` and `ltfs`. This overrides `tape.dry_run`. |
+| `tape.dry_run` | follows `changer_mode` | Kept so older configs still load. `true` means `dry_run` when `changer_mode` is omitted. |
+| `tape.drive_device` | `/dev/nst0` | Standalone drive, for example `/dev/nst0`. |
+| `tape.changer_device` | `/dev/sg0` | Changer device passed to `mtx -f` in `library` mode. |
+| `ntfy_webhook_url` | empty | If set, a standalone insert request is POSTed here (ntfy). |
 | `tape.capacity_bytes` | 12 TB | Logical capacity recorded for each new barcode. |
 | `tape.staging_batch_bytes` | 8 GiB | How much Primary-tape data to stage before swapping to the Mirror in a one-drive rebuild. |
 | `tape.drives` | two drives | `device` (for example `/dev/nst0`) and `mount_point` for each LTFS drive. `drive_count` cannot exceed this list. |
@@ -76,7 +88,7 @@ alongside its `.srt`, `.nfo`, and artwork. Filenames are not rewritten.
 ## First-run sequence
 
 1. Edit `jellyfin.library_paths`, `jellyfin.api_key`, and `cache.disk_path`.
-2. On hardware, set `tape.dry_run: false`, `changer_device`, `capacity_bytes`, and the drive devices.
+2. On a robot, set `changer_mode: library`, `changer_device`, `capacity_bytes`, and the drive devices. For a single external drive set `changer_mode: standalone` and `tape.drive_device`. Leave `changer_mode: dry_run` when there is no drive.
 3. Start the daemon.
 4. Register the cartridges that are physically in the library:
 
@@ -179,21 +191,39 @@ curl -X POST http://127.0.0.1:8787/admin/export-to-tapes \
 
 `inventory_ids` can be used instead of, or in addition to, `series_name`. Passing a video id includes its sidecars. Files that are still the original bytes are read from disk. Archived videos, and posters whose on-disk bytes no longer match the catalog (the `[TAPE]` badge), are read from an in-library cartridge via the staging directory. The export writes the same folder layout plus a manifest that says the cartridge is a standalone dub. It does not insert `media_tape_locations` rows and does not change `media_inventory`. Tapes you export onto are marked `full` so later HSM writes do not mix into the dub. Use spare blanks, not the active Mirror set.
 
+## Standalone drive
+
+`changer_mode: standalone` never calls `mtx`. Jobs use `tape.drive_device` (for example `/dev/nst0`). When the mounted LTFS volume is not the barcode the job needs, the job stays `waiting_for_tape`, the dashboard shows **Insert tape BARCODE**, and JellyTape POSTs that same line to `ntfy_webhook_url` if it is set. The worker polls the mount for a `TAPE_MANIFEST.txt` line `Barcode:`. You can also press **Confirm tape inserted** or `POST /admin/tapes/confirm-inserted`. **Format blank tape** runs `mkltfs -d <drive> -s <barcode> -n <barcode> -f` and registers the new volume. On a machine with no device node, including the tests, the same wait/confirm/format flow uses directories under `data/sim-library/standalone`.
+
+## Web UI
+
+The pages are Jinja2, HTMX, and the Tailwind CDN. There is no frontend build.
+
+- `/` shows drive status, the insert-tape banner in standalone mode, cache disk usage against `high_water_mark`, and the job queue. Pending and waiting jobs can be cancelled. Failed jobs can be retried.
+- `/tapes` lists cartridges, free space, and each manifest. From here you can vault selected mirror tapes, rebuild missing in-library mirrors, format a blank, and export a series onto spare tapes.
+- `/settings` edits `changer_mode`, `drive_device`, `changer_device`, `drive_count`, `redundancy_count`, `high_water_mark`, the Jellyfin URL and API key, and `ntfy_webhook_url`. Saving rewrites `config.yaml` (comments are dropped). A mode or drive-device change swaps the driver without a restart. Leave the API key blank to keep the current one.
+
 ## HTTP API
 
 | Method | Path | Body |
 | --- | --- | --- |
-| `GET` | `/` | Service name, version, dry-run flag |
-| `GET` | `/health` | Database counts and drive settings |
+| `GET` | `/` | Operator dashboard |
+| `GET` | `/tapes` | Cartridges, vault, rebuild, export, format |
+| `GET` | `/settings` | Edit `config.yaml` |
+| `GET` | `/health` | Database counts, changer mode, and drive settings |
 | `POST` | `/admin/ingest-library` | Optional `{"jellyfin_items": [...]}` to supply metadata instead of calling Jellyfin |
 | `POST` | `/admin/tapes/sync-inventory` | Optional `{"copy_role": "primary"\|"mirror"}` for new barcodes |
 | `POST` | `/admin/tapes/vault` | `{"barcodes": ["M00001L8"]}` |
+| `POST` | `/admin/tapes/confirm-inserted` | Optional `{"barcode": "P00001L8"}`. Standalone only. Requeues jobs waiting for that label. |
+| `POST` | `/admin/tapes/format` | `{"barcode": "B00001L8"}`. Standalone only. Runs `mkltfs` and registers the barcode. |
 | `POST` | `/admin/tapes/mark` | `{"barcode": "M00001L8", "status": "active"}` |
 | `GET` | `/admin/tapes` | All tape rows |
 | `POST` | `/admin/rebuild-mirrors` | none |
 | `POST` | `/admin/export-to-tapes` | `series_name` and/or `inventory_ids`, plus `target_barcodes` |
 | `GET` | `/admin/jobs?status=pending` | Queue, highest priority first |
 | `POST` | `/admin/jobs/retry-failed` | Requeue every `failed` job |
+| `POST` | `/admin/jobs/{id}/cancel` | Cancel a `pending` or `waiting_for_tape` job |
+| `POST` | `/admin/jobs/{id}/retry` | Requeue one `failed` job |
 | `GET` | `/admin/inventory` | Media rows and their tape locations |
 | `POST` | `/webhook/jellyfin` | Jellyfin webhook payload |
 
@@ -207,7 +237,7 @@ SQLite, via SQLAlchemy. The file defaults to `data/jellytape.db`.
 
 **`media_tape_locations`** — `inventory_id`, `tape_barcode`, `copy_number` (`1` Primary, `2` Mirror), `ltfs_path`, `verified`. A vaulted Mirror row is kept. A rebuild adds a new `copy_number=2` row on the replacement cartridge rather than deleting the offline one.
 
-**`job_queue`** — `job_type` (`restore`, `archive_write`, `mirror_rebuild`), `inventory_id`, `source_tape_barcode`, `target_tape_barcode`, `target_copy_number`, `priority`, `status` (`pending`, `processing`, `completed`, `failed`), `created_at`.
+**`job_queue`** — `job_type` (`restore`, `archive_write`, `mirror_rebuild`), `inventory_id`, `source_tape_barcode`, `target_tape_barcode`, `target_copy_number`, `priority`, `status` (`pending`, `processing`, `waiting_for_tape`, `completed`, `failed`), `created_at`, `expected_barcode`, `detail`. Startup adds `expected_barcode` and `detail` to an existing database; it does not drop rows.
 
 A file moves `unbacked` to `online_backed_up` once every required copy is verified. Eviction sets `archived`. Playback sets `queued_restore`, the worker sets `restoring`, and a verified copy-back sets `online_backed_up` again.
 
@@ -225,15 +255,16 @@ The worker serializes changer access. Database transactions are short, so a webh
 ## Project layout
 
 ```text
-jellytape/          daemon package (API, catalog, worker, mtx/ltfs driver)
+jellytape/          daemon package (API, catalog, worker, tape drivers, Jinja templates)
 config.yaml         runtime configuration
 scripts/start.ps1   Windows venv launcher
 scripts/start.sh    Linux venv launcher
 deploy/jellytape.service
+packaging/          Debian package build (wheels + systemd unit)
 tests/              dry-run lifecycle tests
 ```
 
-`tape_driver.py` parses `mtx status`, loads and unloads slots, and mounts LTFS. `SimulatedTapeDriver` implements the same operations against directories so the tests and a Windows workstation can run the full lifecycle.
+`tape_driver.py` parses `mtx status`, loads and unloads slots, and mounts LTFS. `SimulatedTapeDriver` implements the same operations against directories so the tests and a Windows workstation can run the full lifecycle. `StandaloneTapeDriver` skips `mtx` and waits until the volume label in the external drive matches the barcode the job needs.
 
 ## Tests
 

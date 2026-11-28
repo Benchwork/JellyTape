@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block title %}Settings · JellyTape{% endblock %}
+{% block body %}
+<form method="post" action="/settings" class="grid max-w-xl gap-4">
+  <label class="grid gap-1 text-sm">
+    <span class="text-stone-400">Changer mode</span>
+    <select name="changer_mode" class="rounded border border-stone-700 bg-stone-900 px-3 py-2">
+      {% for mode in ["dry_run", "standalone", "library"] %}
+      <option value="{{ mode }}" {% if changer_mode == mode %}selected{% endif %}>{{ mode }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label class="grid gap-1 text-sm">
+    <span class="text-stone-400">Drive device</span>
+    <input name="drive_device" value="{{ config.tape.drive_device }}" class="rounded border border-stone-700 bg-stone-900 px-3 py-2 font-mono">
+  </label>
+  <label class="grid gap-1 text-sm">
+    <span class="text-stone-400">Changer device</span>
+    <input name="changer_device" value="{{ config.tape.changer_device }}" class="rounded border border-stone-700 bg-stone-900 px-3 py-2 font-mono">
+  </label>
+  <div class="grid grid-cols-3 gap-3">
+    <label class="grid gap-1 text-sm">
+      <span class="text-stone-400">Drive count</span>
+      <input name="drive_count" type="number" min="1" max="2" value="{{ config.tape.drive_count }}" class="rounded border border-stone-700 bg-stone-900 px-3 py-2">
+    </label>
+    <label class="grid gap-1 text-sm">
+      <span class="text-stone-400">Redundancy</span>
+      <input name="redundancy_count" type="number" min="1" value="{{ config.tape.redundancy_count }}" class="rounded border border-stone-700 bg-stone-900 px-3 py-2">
+    </label>
+    <label class="grid gap-1 text-sm">
+      <span class="text-stone-400">High water %</span>
+      <input name="high_water_mark" type="number" min="1" max="100" step="0.1" value="{{ config.cache.high_water_mark }}" class="rounded border border-stone-700 bg-stone-900 px-3 py-2">
+    </label>
+  </div>
+  <label class="grid gap-1 text-sm">
+    <span class="text-stone-400">Jellyfin URL</span>
+    <input name="jellyfin_base_url" value="{{ config.jellyfin.base_url }}" class="rounded border border-stone-700 bg-stone-900 px-3 py-2">
+  </label>
+  <label class="grid gap-1 text-sm">
+    <span class="text-stone-400">Jellyfin API key</span>
+    <input name="jellyfin_api_key" type="password" placeholder="Leave blank to keep the current key" class="rounded border border-stone-700 bg-stone-900 px-3 py-2" autocomplete="off">
+  </label>
+  <label class="grid gap-1 text-sm">
+    <span class="text-stone-400">ntfy webhook URL</span>
+    <input name="ntfy_webhook_url" value="{{ config.ntfy_webhook_url }}" placeholder="https://ntfy.sh/jellytape" class="rounded border border-stone-700 bg-stone-900 px-3 py-2">
+  </label>
+  <p class="text-xs text-stone-500">Saving rewrites <span class="font-mono">config.yaml</span> and drops comments. Changing changer mode or the drive device swaps the driver immediately.</p>
+  <button class="w-fit rounded bg-amber-400 px-4 py-2 text-sm font-semibold text-stone-950" type="submit">Save settings</button>
+</form>
+{% endblock %}

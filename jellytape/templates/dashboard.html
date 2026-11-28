@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}Dashboard · JellyTape{% endblock %}
+{% block body %}
+<div class="space-y-6">
+  {% include "partials/banner.html" %}
+
+  {% if changer_mode == "standalone" %}
+  <form method="post" action="/ui/tapes/confirm" class="flex flex-wrap items-center gap-2">
+    <input name="barcode" placeholder="Barcode, if the drive cannot read the label" class="min-w-72 flex-1 rounded border border-stone-700 bg-stone-900 px-3 py-2 text-sm">
+    <button class="rounded bg-amber-400 px-3 py-2 text-sm font-semibold text-stone-950" type="submit">Confirm tape inserted</button>
+  </form>
+  {% endif %}
+
+  <div class="grid gap-4 md:grid-cols-2">
+    {% include "partials/drives.html" %}
+    {% include "partials/usage.html" %}
+  </div>
+
+  <section>
+    <div class="mb-3 flex items-center justify-between">
+      <h2 class="text-sm font-semibold uppercase tracking-widest text-stone-400">Job queue</h2>
+      <form method="post" action="/ui/ingest">
+        <button class="rounded border border-stone-700 px-3 py-1 text-xs" type="submit">Scan library</button>
+      </form>
+    </div>
+    {% include "partials/jobs.html" %}
+  </section>
+</div>
+{% endblock %}

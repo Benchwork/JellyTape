@@ -7,7 +7,9 @@ redundancy_count: 2
 drive_count: 1
 high_water_mark: 85
 staging_dir: ./data/staging
-safety_buffer_bytes: 524288000
+safety_buffer_bytes: 1073741824
+changer_mode: dry_run
+ntfy_webhook_url: ""
 
 server:
   host: 127.0.0.1
@@ -30,11 +32,16 @@ jellyfin:
   #   to: "D:/Media/"
 
 tape:
+  # dry_run simulates the robot. standalone is one external drive (no mtx).
+  # library uses mtx plus ltfs. changer_mode wins over dry_run.
   dry_run: true
+  changer_mode: dry_run
   changer_device: /dev/sg0
+  drive_device: /dev/nst0
   mtx_bin: mtx
   ltfs_bin: ltfs
   umount_bin: umount
+  mkltfs_bin: mkltfs
   capacity_bytes: 12000000000000
   staging_batch_bytes: 8589934592
   simulator_root: ./data/sim-library

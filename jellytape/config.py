@@ -49,17 +49,24 @@ class SimulatedTapeConfig:
     copy_role: str = "primary"
 
 
+_ONE_GIB = 1024 * 1024 * 1024
+CHANGER_MODES = ("dry_run", "standalone", "library")
+
+
 @dataclass
 class TapeConfig:
     dry_run: bool = True
+    changer_mode: str = ""
     changer_device: str = "/dev/sg0"
+    drive_device: str = "/dev/nst0"
     mtx_bin: str = "mtx"
     ltfs_bin: str = "ltfs"
     umount_bin: str = "umount"
+    mkltfs_bin: str = "mkltfs"
     redundancy_count: int = 2
     drive_count: int = 1
     capacity_bytes: int = 12_000_000_000_000
-    safety_buffer_bytes: int = 500 * 1024 * 1024
+    safety_buffer_bytes: int = _ONE_GIB
     staging_dir: str = "./data/staging"
     staging_batch_bytes: int = 8 * 1024 * 1024 * 1024
     simulator_root: str = "./data/sim-library"
@@ -98,6 +105,7 @@ class AppConfig:
     worker: WorkerConfig = field(default_factory=WorkerConfig)
     data_dir: str = "./data"
     config_path: str = ""
+    ntfy_webhook_url: str = ""
 
 
 def _section(raw: dict, name: str) -> dict:
@@ -161,13 +169,15 @@ def config_from_dict(raw: dict, base_dir: Path | None = None) -> AppConfig:
         tape=TapeConfig(
             dry_run=bool(tape_raw.get("dry_run", True)),
             changer_device=str(tape_raw.get("changer_device", "/dev/sg0")),
+            drive_device=str(tape_raw.get("drive_device", "/dev/nst0")),
             mtx_bin=str(tape_raw.get("mtx_bin", "mtx")),
             ltfs_bin=str(tape_raw.get("ltfs_bin", "ltfs")),
             umount_bin=str(tape_raw.get("umount_bin", "umount")),
+            mkltfs_bin=str(tape_raw.get("mkltfs_bin", "mkltfs")),
             redundancy_count=int(tape_raw.get("redundancy_count", raw.get("redundancy_count", 2))),
             drive_count=int(tape_raw.get("drive_count", raw.get("drive_count", 1))),
             capacity_bytes=int(tape_raw.get("capacity_bytes", 12_000_000_000_000)),
-            safety_buffer_bytes=int(tape_raw.get("safety_buffer_bytes", raw.get("safety_buffer_bytes", 500 * 1024 * 1024))),
+            safety_buffer_bytes=int(tape_raw.get("safety_buffer_bytes", raw.get("safety_buffer_bytes", _ONE_GIB))),
             staging_dir=_resolve(base, str(raw.get("staging_dir", tape_raw.get("staging_dir", "./data/staging")))),
             staging_batch_bytes=int(tape_raw.get("staging_batch_bytes", 8 * 1024 * 1024 * 1024)),
             simulator_root=_resolve(base, str(tape_raw.get("simulator_root", "./data/sim-library"))),
@@ -189,6 +199,7 @@ def config_from_dict(raw: dict, base_dir: Path | None = None) -> AppConfig:
             eviction_interval_seconds=float(worker_raw.get("eviction_interval_seconds", 60)),
         ),
         data_dir=data_dir,
+        ntfy_webhook_url=str(raw.get("ntfy_webhook_url", "")),
     )
 
     # Top-level keys from the project brief override the nested copies.
@@ -202,6 +213,14 @@ def config_from_dict(raw: dict, base_dir: Path | None = None) -> AppConfig:
         cfg.tape.staging_dir = _resolve(base, str(raw["staging_dir"]))
     if "safety_buffer_bytes" in raw:
         cfg.tape.safety_buffer_bytes = int(raw["safety_buffer_bytes"])
+    if "ntfy_webhook_url" in raw:
+        cfg.ntfy_webhook_url = str(raw["ntfy_webhook_url"] or "")
+    explicit_mode = None
+    if "changer_mode" in raw:
+        explicit_mode = str(raw["changer_mode"])
+    elif "changer_mode" in tape_raw:
+        explicit_mode = str(tape_raw["changer_mode"])
+    _apply_changer_mode(cfg, explicit_mode)
 
     db_path = Path(cfg.database.path)
     if not db_path.is_absolute():
@@ -212,7 +231,25 @@ def config_from_dict(raw: dict, base_dir: Path | None = None) -> AppConfig:
     return cfg
 
 
+def resolved_changer_mode(cfg: AppConfig) -> str:
+    """``changer_mode`` wins. Older configs that only set ``dry_run`` still load."""
+    mode = (cfg.tape.changer_mode or "").strip().lower()
+    if mode in CHANGER_MODES:
+        return mode
+    return "dry_run" if cfg.tape.dry_run else "library"
+
+
+def _apply_changer_mode(cfg: AppConfig, explicit: str | None) -> None:
+    mode = (explicit or "").strip().lower()
+    if mode not in CHANGER_MODES:
+        mode = "dry_run" if cfg.tape.dry_run else "library"
+    cfg.tape.changer_mode = mode
+    cfg.tape.dry_run = mode == "dry_run"
+
+
 def validate_config(cfg: AppConfig) -> None:
+    if resolved_changer_mode(cfg) not in CHANGER_MODES:
+        raise ValueError("changer_mode must be dry_run, standalone, or library")
     if cfg.tape.drive_count not in (1, 2):
         raise ValueError("drive_count must be 1 or 2")
     if cfg.tape.redundancy_count < 1:
@@ -235,9 +272,55 @@ def load_config(path: str | Path) -> AppConfig:
     return cfg
 
 
+def save_config(cfg: AppConfig) -> None:
+    """Write the editable knobs back to ``config.yaml``.
+
+    Comments in the file are not preserved. Unknown keys already in the file
+    are left in place.
+    """
+    path = Path(cfg.config_path) if cfg.config_path else Path(cfg.data_dir) / "config.yaml"
+    raw: dict = {}
+    if path.exists():
+        loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
+        if isinstance(loaded, dict):
+            raw = loaded
+    mode = resolved_changer_mode(cfg)
+    cfg.tape.changer_mode = mode
+    cfg.tape.dry_run = mode == "dry_run"
+    raw["changer_mode"] = mode
+    raw["redundancy_count"] = cfg.tape.redundancy_count
+    raw["drive_count"] = cfg.tape.drive_count
+    raw["high_water_mark"] = cfg.cache.high_water_mark
+    raw["safety_buffer_bytes"] = cfg.tape.safety_buffer_bytes
+    raw["ntfy_webhook_url"] = cfg.ntfy_webhook_url
+    tape = raw.get("tape")
+    if not isinstance(tape, dict):
+        tape = {}
+        raw["tape"] = tape
+    tape["changer_mode"] = mode
+    tape["dry_run"] = cfg.tape.dry_run
+    tape["drive_device"] = cfg.tape.drive_device
+    tape["changer_device"] = cfg.tape.changer_device
+    tape["mkltfs_bin"] = cfg.tape.mkltfs_bin
+    jellyfin = raw.get("jellyfin")
+    if not isinstance(jellyfin, dict):
+        jellyfin = {}
+        raw["jellyfin"] = jellyfin
+    jellyfin["base_url"] = cfg.jellyfin.base_url
+    jellyfin["api_key"] = cfg.jellyfin.api_key
+    cache = raw.get("cache")
+    if not isinstance(cache, dict):
+        cache = {}
+        raw["cache"] = cache
+    cache["high_water_mark"] = cfg.cache.high_water_mark
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
+    cfg.config_path = str(path.resolve())
+
+
 def ensure_dirs(cfg: AppConfig) -> None:
     Path(cfg.data_dir).mkdir(parents=True, exist_ok=True)
     Path(cfg.tape.staging_dir).mkdir(parents=True, exist_ok=True)
     Path(cfg.database.path).parent.mkdir(parents=True, exist_ok=True)
-    if cfg.tape.dry_run:
+    if cfg.tape.dry_run or resolved_changer_mode(cfg) == "standalone":
         Path(cfg.tape.simulator_root).mkdir(parents=True, exist_ok=True)
