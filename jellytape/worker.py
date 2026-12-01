@@ -54,7 +54,19 @@ class Worker:
         with self.library_lock:
             self.mounts.close()
 
+    def recover_interrupted(self) -> int:
+        """Return jobs left in ``processing`` by a dead worker to the queue."""
+        with session_scope() as session:
+            recovered = recover_stuck_jobs(session)
+        if recovered:
+            logger.info("returned %s interrupted job(s) to the queue", recovered)
+        return recovered
+
     def _loop(self) -> None:
+        try:
+            self.recover_interrupted()
+        except Exception:
+            logger.exception("could not recover interrupted jobs")
         last_evict = 0.0
         while not self._stop.is_set():
             worked = False

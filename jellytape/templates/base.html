@@ -6,6 +6,23 @@
   <title>{% block title %}JellyTape{% endblock %}</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://unpkg.com/htmx.org@2.0.4"></script>
+  <script>
+    function localJobTimes() {
+      document.querySelectorAll("time.job-time").forEach(function (node) {
+        var value = new Date(node.dateTime);
+        if (Number.isNaN(value.getTime())) return;
+        node.textContent = value.toLocaleString(undefined, {
+          year: "numeric",
+          month: "short",
+          day: "numeric",
+          hour: "numeric",
+          minute: "2-digit"
+        });
+      });
+    }
+    document.addEventListener("DOMContentLoaded", localJobTimes);
+    document.addEventListener("htmx:afterSwap", localJobTimes);
+  </script>
 </head>
 <body class="min-h-screen bg-stone-950 text-stone-100">
   <header class="border-b border-stone-800 bg-stone-950/90">
@@ -13,6 +30,7 @@
       <a href="/" class="text-lg font-semibold tracking-wide text-amber-200">JellyTape</a>
       <nav class="flex gap-4 text-sm">
         <a href="/" class="{% if active == 'dashboard' %}text-amber-300{% else %}text-stone-400{% endif %}">Dashboard</a>
+        <a href="/library" class="{% if active == 'library' %}text-amber-300{% else %}text-stone-400{% endif %}">Library</a>
         <a href="/tapes" class="{% if active == 'tapes' %}text-amber-300{% else %}text-stone-400{% endif %}">Tapes</a>
         <a href="/settings" class="{% if active == 'settings' %}text-amber-300{% else %}text-stone-400{% endif %}">Settings</a>
       </nav>

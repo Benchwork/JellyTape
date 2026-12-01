@@ -1,8 +1,10 @@
 """Placeholder video and the [TAPE] poster badge used when a video is evicted.
 
-The placeholder is a tiny Matroska file with a UTF-8 subtitle slate. Jellyfin
-keeps the library item because the path still exists. PlaybackStart then
-queues a restore, which overwrites the placeholder with the real file.
+Each container (mp4, mkv, avi, ts) has one shared still-image video, about
+five minutes long, stored under the data directory outside the Jellyfin
+library. Eviction replaces the library file with a symlink to that shared
+video. PlaybackStart then queues a restore, which replaces the symlink with
+the real file and leaves the shared video alone.
 Sidecar subtitles and NFO files are never replaced.
 """
 
@@ -10,8 +12,9 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import shutil
-import struct
+import subprocess
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
@@ -21,98 +24,179 @@ from jellytape.models import MediaInventory
 
 logger = logging.getLogger(__name__)
 
-
-def _vint(value: int) -> bytes:
-    if value < 0:
-        raise ValueError("vint must be positive")
-    if value <= 126:
-        return bytes([0x80 | value])
-    if value <= 0x3FFF:
-        return bytes([0x40 | ((value >> 8) & 0x3F), value & 0xFF])
-    if value <= 0x1FFFFF:
-        return bytes([0x20 | ((value >> 16) & 0x1F), (value >> 8) & 0xFF, value & 0xFF])
-    if value <= 0x0FFFFFFF:
-        return bytes(
-            [
-                0x10 | ((value >> 24) & 0x0F),
-                (value >> 16) & 0xFF,
-                (value >> 8) & 0xFF,
-                value & 0xFF,
-            ]
-        )
-    raise ValueError("vint too large")
+PLACEHOLDER_SECONDS = 300
+PLACEHOLDER_SUFFIXES = (".mp4", ".mkv", ".avi", ".ts")
+_SLATE_LINES = (
+    "Retrieving from tape",
+    "This video is being copied back",
+    "from the cartridge.",
+)
 
 
-def _element(element_id: bytes, payload: bytes) -> bytes:
-    return element_id + _vint(len(payload)) + payload
+def placeholder_dir(config: AppConfig) -> Path:
+    return Path(config.data_dir) / "placeholders"
 
 
-def _uint(element_id: bytes, value: int) -> bytes:
-    if value < 0:
-        raise ValueError("uint must be positive")
-    length = max(1, (value.bit_length() + 7) // 8)
-    return _element(element_id, value.to_bytes(length, "big"))
+def shared_placeholder_path(config: AppConfig, suffix: str) -> Path:
+    chosen = suffix.lower()
+    if chosen not in PLACEHOLDER_SUFFIXES:
+        chosen = ".mp4"
+    return placeholder_dir(config) / f"retrieving{chosen}"
 
 
-def _string(element_id: bytes, value: str) -> bytes:
-    return _element(element_id, value.encode("utf-8"))
+def ensure_shared_placeholders(config: AppConfig) -> list[Path]:
+    return [ensure_shared_placeholder(config, suffix) for suffix in PLACEHOLDER_SUFFIXES]
 
 
-def _float32(element_id: bytes, value: float) -> bytes:
-    return _element(element_id, struct.pack(">f", value))
+def ensure_shared_placeholder(config: AppConfig, suffix: str) -> Path:
+    target = shared_placeholder_path(config, suffix)
+    if target.is_file() and not target.is_symlink() and target.stat().st_size > 1000:
+        return target
+    build_shared_placeholder(target, target.suffix.lower())
+    return target
 
 
-def minimal_mkv(message: str) -> bytes:
-    """Build a subtitle-only Matroska file that names the archived title."""
-    header = b"".join(
-        [
-            _uint(b"\x42\x86", 1),  # EBMLVersion
-            _uint(b"\x42\xF7", 1),  # EBMLReadVersion
-            _uint(b"\x42\xF2", 4),  # EBMLMaxIDLength
-            _uint(b"\x42\xF3", 8),  # EBMLMaxSizeLength
-            _string(b"\x42\x82", "matroska"),
-            _uint(b"\x42\x87", 2),  # DocTypeVersion
-            _uint(b"\x42\x85", 2),  # DocTypeReadVersion
-        ]
-    )
-    info = b"".join(
-        [
-            _uint(b"\x2A\xD7\xB1", 1_000_000),  # TimecodeScale
-            _float32(b"\x44\x89", 1000.0),  # Duration, milliseconds
-            _string(b"\x4D\x80", "JellyTape"),
-            _string(b"\x57\x41", "JellyTape"),
-        ]
-    )
-    track = b"".join(
-        [
-            _uint(b"\xD7", 1),  # TrackNumber
-            _uint(b"\x73\xC5", 1),  # TrackUID
-            _uint(b"\x83", 0x11),  # TrackType subtitle
-            _string(b"\x86", "S_TEXT/UTF8"),
-            _string(b"\x22\xB5\x9C", "eng"),
-            _string(b"\x53\x6E", "JellyTape"),
-        ]
-    )
-    block_payload = b"\x81" + (0).to_bytes(2, "big", signed=True) + b"\x80" + message.encode("utf-8")
-    cluster = _uint(b"\xE7", 0) + _element(b"\xA3", block_payload)
-    segment = b"".join(
-        [
-            _element(b"\x15\x49\xA9\x66", info),
-            _element(b"\x16\x54\xAE\x6B", _element(b"\xAE", track)),
-            _element(b"\x1F\x43\xB6\x75", cluster),
-        ]
-    )
-    return _element(b"\x1A\x45\xDF\xA3", header) + _element(b"\x18\x53\x80\x67", segment)
+def build_shared_placeholder(target: Path, suffix: str, duration: int = PLACEHOLDER_SECONDS) -> None:
+    """Write one still-image video. One file is linked from many library paths."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    os.chmod(target.parent, 0o755)
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg is None:
+        logger.warning("ffmpeg is not installed; %s is not a playable placeholder", target)
+        target.write_bytes(b"JELLYTAPE-PLACEHOLDER")
+        return
+    slate = target.parent / "slate.png"
+    _write_slate(slate)
+    temporary = target.with_name(target.stem + ".encoding" + target.suffix)
+    command = _ffmpeg_command(ffmpeg, slate, temporary, suffix, duration)
+    try:
+        subprocess.run(command, check=True, timeout=900)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        temporary.unlink(missing_ok=True)
+        raise
+    os.replace(temporary, target)
+    os.chmod(target, 0o644)
 
 
-def install_placeholder(path: Path, message: str) -> None:
+def _ffmpeg_command(ffmpeg: str, slate: Path, target: Path, suffix: str, duration: int) -> list[str]:
+    command = [
+        ffmpeg,
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-loop",
+        "1",
+        "-i",
+        str(slate),
+        "-f",
+        "lavfi",
+        "-i",
+        "anullsrc=r=48000:cl=stereo",
+        "-t",
+        str(duration),
+        "-r",
+        "24",
+        "-shortest",
+        "-c:v",
+        "libx264",
+        "-profile:v",
+        "high",
+        "-level",
+        "4.0",
+        "-pix_fmt",
+        "yuv420p",
+        "-tune",
+        "stillimage",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "30",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "64k",
+    ]
+    if suffix == ".mp4":
+        command.extend(["-movflags", "+faststart"])
+    elif suffix == ".ts":
+        command.extend(["-f", "mpegts"])
+    command.append(str(target))
+    return command
+
+
+def _write_slate(path: Path) -> None:
+    width, height = 1280, 720
+    image = Image.new("RGB", (width, height), (16, 18, 24))
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((0, 0, width, 140), fill=(176, 24, 24))
+    title_font = _font(64)
+    body_font = _font(36)
+    label_font = _font(32)
+    label = "JellyTape"
+    label_box = draw.textbbox((0, 0), label, font=label_font)
+    draw.text(((width - (label_box[2] - label_box[0])) / 2, 48), label, fill=(255, 255, 255), font=label_font)
+    fonts = (title_font, body_font, body_font)
+    y = 250
+    for line, font in zip(_SLATE_LINES, fonts, strict=True):
+        box = draw.textbbox((0, 0), line, font=font)
+        draw.text(((width - (box[2] - box[0])) / 2, y), line, fill=(255, 255, 255), font=font)
+        y += 100 if font is title_font else 64
+    image.save(path, format="PNG")
+
+
+def install_placeholder(path: Path, message: str, config: AppConfig) -> None:
+    """Point ``path`` at the shared placeholder for its container type."""
+    target = ensure_shared_placeholder(config, path.suffix.lower()).resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".jellytape-tmp")
-    tmp.write_bytes(minimal_mkv(message))
-    tmp.replace(path)
+    if _already_linked(path, target):
+        return
+    if path.is_symlink() or path.exists():
+        path.unlink()
+    _link_shared(path, target)
+    logger.info("linked %s -> %s (%s)", path, target, message)
+
+
+def _link_shared(path: Path, target: Path) -> None:
+    """Symlink so one file outside the library can stand in for many titles.
+
+    A hard link is only the Windows fallback used when creating a symlink is
+    not permitted. The media library and the data directory are different
+    filesystems, so the server always takes the symlink path.
+    """
+    try:
+        path.symlink_to(target)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) != 1314:
+            raise
+        os.link(target, path)
+
+
+def _already_linked(path: Path, target: Path) -> bool:
+    if path.is_symlink():
+        current = path.readlink()
+        if not current.is_absolute():
+            current = (path.parent / current).resolve()
+        else:
+            current = current.resolve()
+        return current == target
+    try:
+        return path.is_file() and path.samefile(target)
+    except OSError:
+        return False
 
 
 def _font(size: int) -> ImageFont.ImageFont:
+    for candidate in (
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        r"C:\Windows\Fonts\arial.ttf",
+    ):
+        if Path(candidate).is_file():
+            try:
+                return ImageFont.truetype(candidate, size=size)
+            except OSError:
+                continue
     try:
         return ImageFont.load_default(size=size)
     except TypeError:

@@ -347,7 +347,9 @@ def test_eviction_skips_sidecars_and_pins_and_restores(env: LibraryEnv):
     assert subtitle.read_bytes() == subtitle_bytes
     assert media["poster"].read_bytes() != poster_bytes
     movie = media["movie"]
-    assert movie.read_bytes().startswith(bytes.fromhex("1a45dfa3"))
+    shared = Path(env.cfg.data_dir) / "placeholders" / "retrieving.mkv"
+    assert shared.is_file()
+    assert movie.samefile(shared)
     rows = {PathName(row.local_path): row for row in inventory()}
     assert rows["Zed (1990).mkv"].status == InventoryStatus.archived
     assert rows["Zed (1990).nfo"].status == InventoryStatus.online_backed_up
@@ -361,6 +363,8 @@ def test_eviction_skips_sidecars_and_pins_and_restores(env: LibraryEnv):
         )
     env.worker.process_available()
     assert movie.read_bytes() == b"Z" * 1200
+    assert shared.is_file()
+    assert not movie.samefile(shared)
     assert media["poster"].read_bytes() == poster_bytes
     assert rows_status("Zed (1990).mkv") == InventoryStatus.online_backed_up
 

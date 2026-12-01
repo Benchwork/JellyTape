@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -35,7 +36,7 @@ from jellytape.schemas import (
 )
 from jellytape.tape_driver import build_driver
 from jellytape.ui import register_ui
-from jellytape.webhooks import handle_webhook
+from jellytape.webhooks import handle_webhook, parse_webhook_body
 from jellytape.worker import Worker
 from sqlalchemy import select
 
@@ -303,8 +304,11 @@ def create_app(config: AppConfig, driver=None) -> FastAPI:
             return [_item_dict(item) for item in items]
 
     @app.post("/webhook/jellyfin", dependencies=[Depends(require_webhook)])
-    def jellyfin_webhook(payload: dict, request: Request) -> dict:
-        del request
+    async def jellyfin_webhook(request: Request) -> dict:
+        try:
+            payload = parse_webhook_body(await request.body())
+        except (ValueError, json.JSONDecodeError) as exc:
+            raise HTTPException(status_code=422, detail="webhook body must be a JSON object") from exc
         with session_scope() as session:
             return handle_webhook(session, config, payload)
 

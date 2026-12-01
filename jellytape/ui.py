@@ -9,10 +9,14 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import select
+from sqlalchemy.orm import selectinload
 
 from jellytape.catalog import (
     apply_sync,
     cancel_job,
+    enqueue_restore,
+    has_in_library_verified_copy,
+    pin_for,
     plan_mirror_rebuilds,
     release_waiting_jobs,
     retry_job,
@@ -20,10 +24,18 @@ from jellytape.catalog import (
 )
 from jellytape.config import resolved_changer_mode, save_config, validate_config
 from jellytape.db import session_scope
-from jellytape.errors import DriveError
-from jellytape.eviction import disk_usage_percent
+from jellytape.errors import DriveError, JellyTapeError
+from jellytape.eviction import disk_usage_percent, offload_if_on_tape
 from jellytape.ingest import ingest_library
-from jellytape.models import Job, JobStatus, MediaInventory, Tape
+from jellytape.models import (
+    FileCategory,
+    InventoryStatus,
+    Job,
+    JobStatus,
+    MediaInventory,
+    MediaTapeLocation,
+    Tape,
+)
 from jellytape.tape_driver import build_driver
 
 _templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
@@ -50,6 +62,8 @@ def _common(request: Request, app: FastAPI) -> dict:
     path = request.url.path
     if path.startswith("/tapes"):
         active = "tapes"
+    elif path.startswith("/library"):
+        active = "library"
     elif path.startswith("/settings"):
         active = "settings"
     else:
@@ -96,10 +110,11 @@ def _drive_rows(app: FastAPI) -> list[dict]:
 
 def _job_rows() -> list[dict]:
     with session_scope() as session:
-        jobs = session.scalars(select(Job).order_by(Job.priority, Job.created_at, Job.id).limit(100)).all()
+        jobs = session.scalars(select(Job).order_by(Job.created_at.desc(), Job.id.desc()).limit(100)).all()
         rows = []
         for job in jobs:
             path = job.inventory.local_path if job.inventory is not None else ""
+            stamp = job.created_at
             rows.append(
                 {
                     "id": job.id,
@@ -109,6 +124,8 @@ def _job_rows() -> list[dict]:
                     "detail": job.detail or "",
                     "expected_barcode": job.expected_barcode or "",
                     "path": path,
+                    "created_at": stamp.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "created_label": stamp.strftime("%Y-%m-%d %H:%M") + " UTC",
                 }
             )
         return rows
@@ -127,6 +144,120 @@ def _tape_rows() -> list[dict]:
             }
             for tape in tapes
         ]
+
+
+def _library_rows() -> list[dict]:
+    with session_scope() as session:
+        items = session.scalars(
+            select(MediaInventory)
+            .where(MediaInventory.file_category == FileCategory.video)
+            .options(selectinload(MediaInventory.locations).selectinload(MediaTapeLocation.tape))
+            .order_by(
+                MediaInventory.series_name,
+                MediaInventory.season_number,
+                MediaInventory.episode_number,
+                MediaInventory.local_path,
+            )
+        ).all()
+        rows = []
+        for item in items:
+            on_tape = has_in_library_verified_copy(item)
+            episode = ""
+            if item.episode_number is not None:
+                season = item.season_number or 0
+                episode = f"S{season:02d}E{item.episode_number:02d}"
+            rows.append(
+                {
+                    "id": item.id,
+                    "title": item.series_name or Path(item.local_path).stem,
+                    "episode": episode,
+                    "name": Path(item.local_path).name,
+                    "status": item.status.value,
+                    "on_tape": on_tape,
+                    "can_offload": on_tape and item.status == InventoryStatus.online_backed_up,
+                    "can_restore": on_tape and item.status == InventoryStatus.archived,
+                }
+            )
+        return rows
+
+
+def _offload_ids(app: FastAPI, inventory_ids: list[int]) -> tuple[int, int]:
+    offloaded = 0
+    already = 0
+    with app.state.worker.library_lock:
+        with session_scope() as session:
+            for inventory_id in inventory_ids:
+                item = session.scalars(
+                    select(MediaInventory)
+                    .where(MediaInventory.id == inventory_id)
+                    .options(selectinload(MediaInventory.locations).selectinload(MediaTapeLocation.tape))
+                ).one_or_none()
+                if item is None:
+                    raise KeyError(inventory_id)
+                result = offload_if_on_tape(session, item, app.state.config, app.state.jellyfin)
+                if result == "already":
+                    already += 1
+                else:
+                    offloaded += 1
+    return offloaded, already
+
+
+def _video_ids(*statuses: InventoryStatus) -> list[int]:
+    with session_scope() as session:
+        return list(
+            session.scalars(
+                select(MediaInventory.id).where(
+                    MediaInventory.file_category == FileCategory.video,
+                    MediaInventory.status.in_(statuses),
+                )
+            ).all()
+        )
+
+
+def _restore_ids(app: FastAPI, inventory_ids: list[int], *, strict: bool) -> tuple[int, int, int]:
+    queued = 0
+    already = 0
+    online = 0
+    with app.state.worker.library_lock:
+        with session_scope() as session:
+            for inventory_id in inventory_ids:
+                item = session.scalars(
+                    select(MediaInventory)
+                    .where(MediaInventory.id == inventory_id)
+                    .options(selectinload(MediaInventory.locations).selectinload(MediaTapeLocation.tape))
+                ).one_or_none()
+                if item is None:
+                    raise KeyError(inventory_id)
+                result = _queue_restore(session, item, app.state.config, strict=strict)
+                if result == "queued":
+                    queued += 1
+                elif result == "already":
+                    already += 1
+                elif result == "online":
+                    online += 1
+    return queued, already, online
+
+
+def _queue_restore(session, item: MediaInventory, config, *, strict: bool) -> str:
+    if item.file_category != FileCategory.video:
+        raise JellyTapeError(f"{item.local_path} cannot be restored from this page")
+    if not has_in_library_verified_copy(item):
+        if strict:
+            raise JellyTapeError(f"{item.local_path} has no tape copy to restore")
+        return "skipped"
+    if item.status == InventoryStatus.online_backed_up:
+        return "online"
+    if item.status in (InventoryStatus.queued_restore, InventoryStatus.restoring):
+        return "already"
+    if item.status != InventoryStatus.archived:
+        raise JellyTapeError(f"{item.local_path} is {item.status.value}")
+    job = enqueue_restore(
+        session,
+        item,
+        priority=1,
+        pin_until=pin_for(config.cache.user_restore_pin_hours),
+    )
+    return "queued" if job is not None else "already"
 
 
 def _series_names() -> list[str]:
@@ -166,6 +297,12 @@ def _manifest_text(app: FastAPI, barcode: str) -> str:
         for location in locations:
             lines.append(f"{location.ltfs_path}  copy {location.copy_number}  verified={location.verified}")
         return "\n".join(lines)
+
+
+def _safe_return(target: str) -> str:
+    if target in {"/", "/tapes"}:
+        return target
+    return "/tapes"
 
 
 def _redirect(path: str, *, notice: str = "", error: str = "") -> RedirectResponse:
@@ -208,6 +345,94 @@ def register_ui(app: FastAPI) -> None:
         context = _common(request, app)
         context.update({"barcode": barcode, "manifest": _manifest_text(app, barcode)})
         return _render(request, "manifest.html", context)
+
+    @app.get("/library", response_class=HTMLResponse)
+    def library_page(request: Request):
+        context = _common(request, app)
+        context.update({"items": _library_rows(), "series_names": _series_names()})
+        return _render(request, "library.html", context)
+
+    @app.post("/ui/library/{inventory_id}/offload")
+    def offload_one(inventory_id: int):
+        try:
+            offloaded, already = _offload_ids(app, [inventory_id])
+        except KeyError:
+            return _redirect("/library", error="That file is not in the catalog")
+        except JellyTapeError as exc:
+            return _redirect("/library", error=str(exc))
+        if already and not offloaded:
+            return _redirect("/library", notice="Already offloaded. The placeholder is in place.")
+        return _redirect("/library", notice="Offloaded. The file now points at the shared placeholder.")
+
+    @app.post("/ui/library/offload-series")
+    async def offload_series(request: Request):
+        form = await request.form()
+        series = str(form.get("series_name") or "").strip()
+        if not series:
+            return _redirect("/library", error="Choose a show to offload")
+        with session_scope() as session:
+            ids = list(
+                session.scalars(
+                    select(MediaInventory.id).where(
+                        MediaInventory.file_category == FileCategory.video,
+                        MediaInventory.series_name == series,
+                        MediaInventory.status == InventoryStatus.online_backed_up,
+                    )
+                ).all()
+            )
+        if not ids:
+            return _redirect("/library", notice=f"{series} has no online files with a tape copy")
+        try:
+            offloaded, already = _offload_ids(app, ids)
+        except JellyTapeError as exc:
+            return _redirect("/library", error=str(exc))
+        return _redirect(
+            "/library",
+            notice=f"Offloaded {offloaded} file(s) from {series}. {already} already had a placeholder.",
+        )
+
+    @app.post("/ui/library/{inventory_id}/restore")
+    def restore_one(inventory_id: int):
+        try:
+            queued, already, online = _restore_ids(app, [inventory_id], strict=True)
+        except KeyError:
+            return _redirect("/library", error="That file is not in the catalog")
+        except JellyTapeError as exc:
+            return _redirect("/library", error=str(exc))
+        if queued:
+            return _redirect("/library", notice="Restore queued. The file will be copied back from tape.")
+        if already:
+            return _redirect("/library", notice="Restore is already queued.")
+        if online:
+            return _redirect("/library", notice="That file is already on disk.")
+        return _redirect("/library", error="That file cannot be restored")
+
+    @app.post("/ui/library/restore-all")
+    def restore_all():
+        ids = _video_ids(InventoryStatus.archived, InventoryStatus.queued_restore, InventoryStatus.restoring)
+        if not ids:
+            return _redirect("/library", notice="Nothing is offloaded. There is no placeholder to restore.")
+        try:
+            queued, already, _online = _restore_ids(app, ids, strict=False)
+        except JellyTapeError as exc:
+            return _redirect("/library", error=str(exc))
+        return _redirect("/library", notice=f"Queued {queued} restore(s). {already} already queued.")
+
+    @app.post("/ui/library/offload-all")
+    def offload_all():
+        ids = _video_ids(InventoryStatus.online_backed_up)
+        if not ids:
+            return _redirect("/library", notice="Nothing is online with a tape copy.")
+        try:
+            offloaded, already = _offload_ids(app, ids)
+        except JellyTapeError as exc:
+            return _redirect("/library", error=str(exc))
+        if not offloaded:
+            return _redirect("/library", notice="Nothing is online with a tape copy.")
+        return _redirect(
+            "/library",
+            notice=f"Offloaded {offloaded} file(s). {already} already had a placeholder.",
+        )
 
     @app.get("/settings", response_class=HTMLResponse)
     def settings_page(request: Request):
@@ -290,14 +515,42 @@ def register_ui(app: FastAPI) -> None:
             released = release_waiting_jobs(session, mounted)
         return _redirect("/", notice=f"Tape {mounted} confirmed. Requeued {released} job(s).")
 
-    @app.post("/ui/tapes/format")
-    async def format_ui(request: Request):
+    @app.post("/ui/tapes/unmount")
+    async def unmount_ui(request: Request):
+        form = await request.form()
+        target = _safe_return(str(form.get("return_to") or "/tapes"))
         try:
             _require_standalone(app)
-            form = await request.form()
-            barcode = str(form.get("barcode") or "").strip()
-            app.state.driver.format_blank(barcode)
             with app.state.worker.library_lock:
+                app.state.driver.unmount(0)
+        except (DriveError, HTTPException) as exc:
+            detail = exc.detail if isinstance(exc, HTTPException) else str(exc)
+            return _redirect(target, error=str(detail))
+        return _redirect(target, notice="Drive unmounted. The cartridge is still in the drive.")
+
+    @app.post("/ui/tapes/eject")
+    async def eject_ui(request: Request):
+        form = await request.form()
+        target = _safe_return(str(form.get("return_to") or "/tapes"))
+        try:
+            _require_standalone(app)
+            with app.state.worker.library_lock:
+                app.state.driver.eject()
+        except (DriveError, HTTPException) as exc:
+            detail = exc.detail if isinstance(exc, HTTPException) else str(exc)
+            return _redirect(target, error=str(detail))
+        return _redirect(target, notice="Cartridge ejected.")
+
+    @app.post("/ui/tapes/format")
+    async def format_ui(request: Request):
+        form = await request.form()
+        if str(form.get("confirm_erase") or "") not in {"on", "1", "true", "yes"}:
+            return _redirect("/tapes", error="Format erases the cartridge in the drive. Check the box to confirm.")
+        try:
+            _require_standalone(app)
+            barcode = str(form.get("barcode") or "").strip()
+            with app.state.worker.library_lock:
+                app.state.driver.format_blank(barcode)
                 snapshot = app.state.driver.refresh_status()
         except (DriveError, HTTPException) as exc:
             detail = exc.detail if isinstance(exc, HTTPException) else str(exc)

@@ -12,8 +12,9 @@ from jellytape.catalog import apply_sync
 from jellytape.db import init_db, reset_db, session_scope
 from jellytape.ingest import ingest_library
 from jellytape.jellyfin_client import JellyfinClient
-from jellytape.models import Job, JobStatus
-from jellytape.tape_driver import StandaloneTapeDriver, build_driver
+from jellytape.models import FileCategory, InventoryStatus, Job, JobStatus, JobType, MediaInventory, MediaType
+from jellytape.util import utcnow
+from jellytape.tape_driver import LibrarySession, StandaloneTapeDriver, build_driver
 from jellytape.worker import Worker
 from tests.conftest import make_config, write_bytes
 
@@ -129,6 +130,129 @@ def test_format_and_confirm_endpoints(tmp_path):
             assert done[0]["status"] == "completed"
     finally:
         reset_db()
+
+
+def test_worker_requeues_a_job_left_processing_by_a_restart(tmp_path):
+    cfg = make_config(tmp_path, redundancy_count=1)
+    init_db(cfg.database.url)
+    try:
+        with session_scope() as session:
+            item = MediaInventory(
+                file_category=FileCategory.video,
+                media_type=MediaType.episode,
+                local_path=str(tmp_path / "episode.mkv"),
+                file_size_bytes=10,
+                created_at=utcnow(),
+                last_accessed=utcnow(),
+                status=InventoryStatus.online_backed_up,
+                episode_number=2,
+            )
+            session.add(item)
+            session.flush()
+            job = Job(
+                job_type=JobType.mirror_rebuild,
+                inventory_id=item.id,
+                priority=4,
+                status=JobStatus.processing,
+                created_at=utcnow(),
+            )
+            session.add(job)
+            session.flush()
+            job_id = job.id
+        worker = Worker(cfg, StandaloneTapeDriver(cfg))
+        assert worker.recover_interrupted() == 1
+        with session_scope() as session:
+            assert session.get(Job, job_id).status == JobStatus.pending
+    finally:
+        reset_db()
+
+
+def test_drive_buttons_unmount_eject_and_refuse_unconfirmed_format(tmp_path):
+    cfg = make_config(tmp_path, redundancy_count=1)
+    cfg.tape.changer_mode = "standalone"
+    cfg.tape.dry_run = False
+    init_db(cfg.database.url)
+    driver = StandaloneTapeDriver(cfg)
+    try:
+        driver.confirm_inserted("P00001L8")
+        driver.mount(0)
+        app = create_app(cfg, driver=driver)
+        with TestClient(app) as client:
+            page = client.get("/tapes")
+            assert page.status_code == 200
+            assert "Unmount" in page.text
+            assert "Eject" in page.text
+            assert "Format new cartridge" in page.text
+            dashboard = client.get("/")
+            assert "Unmount" in dashboard.text
+            assert "Eject" in dashboard.text
+            unmounted = client.post("/ui/tapes/unmount", data={"return_to": "/tapes"}, follow_redirects=True)
+            assert "still in the drive" in unmounted.text
+            assert driver._mounted is False
+            driver.confirm_inserted("P00001L8")
+            driver.mount(0)
+            ejected = client.post("/ui/tapes/eject", data={"return_to": "/"}, follow_redirects=True)
+            assert "ejected" in ejected.text.lower()
+            assert driver.current_label() is None
+            refused = client.post("/ui/tapes/format", data={"barcode": "000163L6"}, follow_redirects=True)
+            assert "erases the cartridge" in refused.text
+            assert driver.current_label() is None
+    finally:
+        reset_db()
+
+
+def test_format_uses_a_six_character_serial_and_writes_the_manifest(tmp_path, monkeypatch):
+    cfg = make_config(tmp_path, redundancy_count=1)
+    cfg.tape.changer_mode = "standalone"
+    cfg.tape.dry_run = False
+    device = tmp_path / "sg5"
+    device.write_bytes(b"")
+    cfg.tape.drive_device = str(device)
+    cfg.tape.drives[0].mount_point = str(tmp_path / "mnt")
+    driver = StandaloneTapeDriver(cfg)
+    calls = []
+
+    def fake_run(command, timeout=None):
+        calls.append(list(command))
+
+    def fake_mount(self):
+        self.mount_point.mkdir(parents=True, exist_ok=True)
+        self._mounted = True
+
+    monkeypatch.setattr("jellytape.tape_driver._run", fake_run)
+    monkeypatch.setattr(StandaloneTapeDriver, "_mount_hardware", fake_mount)
+    driver.format_blank("000163L6")
+    assert calls == [[cfg.tape.mkltfs_bin, "-d", str(device), "-s", "000163", "-n", "000163L6", "-f"]]
+    manifest = (tmp_path / "mnt" / "TAPE_MANIFEST.txt").read_text(encoding="utf-8")
+    assert "Barcode: 000163L6" in manifest
+    assert driver.current_label() == "000163L6"
+
+
+def test_standalone_reuses_a_volume_that_is_already_mounted(tmp_path):
+    cfg = make_config(tmp_path, redundancy_count=1)
+    cfg.tape.changer_mode = "standalone"
+    cfg.tape.dry_run = False
+    device = tmp_path / "sg5"
+    device.write_bytes(b"")
+    cfg.tape.drive_device = str(device)
+    mount = tmp_path / "mnt0"
+    mount.mkdir(exist_ok=True)
+    (mount / "TAPE_MANIFEST.txt").write_text(
+        "JellyTape LTFS volume\nBarcode: 000162L6\n",
+        encoding="utf-8",
+    )
+    driver = StandaloneTapeDriver(cfg)
+
+    def refuse_unmount(*_args, **_kwargs):
+        raise AssertionError("an already mounted matching volume should stay mounted")
+
+    driver.unmount = refuse_unmount
+    assert driver.loaded_barcode(0) == "000162L6"
+    assert LibrarySession(driver).ensure(0, "000162L6") == mount
+    (mount / "TAPE_MANIFEST.txt").unlink()
+    driver._label = "000162L6"
+    driver._mounted = False
+    assert driver.current_label() is None
 
 
 def test_existing_job_queue_gains_columns(tmp_path):

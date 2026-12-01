@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 
@@ -14,6 +15,16 @@ from jellytape.models import FileCategory, InventoryStatus, MediaInventory, Medi
 from jellytape.util import utcnow
 
 logger = logging.getLogger(__name__)
+
+
+def parse_webhook_body(raw: bytes | str) -> dict:
+    """Accept a JSON object, including the JSON string the webhook plugin sends."""
+    payload = json.loads(raw)
+    if isinstance(payload, str):
+        payload = json.loads(payload)
+    if not isinstance(payload, dict):
+        raise ValueError("webhook body must be an object")
+    return payload
 
 
 def _event_name(payload: dict) -> str:
@@ -45,6 +56,24 @@ def _progress_percent(payload: dict) -> float | None:
 
 def _norm(path: str) -> str:
     return os.path.normcase(os.path.normpath(path))
+
+
+def _same_series(stored: str, jellyfin_name: str) -> bool:
+    """Match Jellyfin's title to a folder name when punctuation differs.
+
+    Release folders often append the episode code, so
+    ``Marvels.Agent.Carter.S01E01...`` still matches ``Marvel's Agent Carter``.
+    """
+
+    def folded(value: str) -> str:
+        return "".join(char.lower() for char in value if char.isalnum())
+
+    left, right = folded(stored), folded(jellyfin_name)
+    if not left or not right:
+        return False
+    if left == right:
+        return True
+    return len(right) >= 10 and left.startswith(right)
 
 
 def _nested(payload: dict, key: str):
@@ -86,7 +115,22 @@ def find_inventory(session: Session, payload: dict) -> MediaInventory | None:
         )
         if season is not None:
             query = query.where(MediaInventory.season_number == int(season))
-        return session.scalars(query).first()
+        found = session.scalars(query).first()
+        if found is not None:
+            return found
+        candidates = session.scalars(
+            select(MediaInventory).where(
+                MediaInventory.episode_number == int(episode),
+                MediaInventory.file_category == FileCategory.video,
+            )
+        ).all()
+        for row in candidates:
+            if season is not None and row.season_number != int(season):
+                continue
+            names = [row.series_name or ""]
+            names.extend(part for part in str(row.local_path).replace("\\", "/").split("/") if part)
+            if any(_same_series(name, str(series)) for name in names):
+                return row
     return None
 
 
@@ -112,6 +156,30 @@ def _on_same_tape(item: MediaInventory, barcode: str) -> bool:
     return any(location.verified and location.tape_barcode == barcode for location in item.locations)
 
 
+def _queue_playback_restore(session: Session, config: AppConfig, item: MediaInventory, actions: list[str]) -> None:
+    if item.status != InventoryStatus.archived:
+        return
+    enqueue_restore(session, item, priority=1, pin_until=pin_for(config.cache.user_restore_pin_hours))
+    actions.append("restore:1")
+    if item.media_type != MediaType.episode:
+        return
+    chosen = choose_restore_locations(item)
+    if not chosen:
+        return
+    barcode = chosen[0].tape_barcode
+    tape = session.get(Tape, barcode)
+    usable = tape is not None and tape.in_library and tape.status not in OFF_LIMITS
+    if not usable:
+        return
+    for episode in _later_episodes(session, item):
+        if episode.status != InventoryStatus.archived:
+            continue
+        if not _on_same_tape(episode, barcode):
+            continue
+        enqueue_restore(session, episode, priority=3, pin_until=pin_for(config.cache.prefetch_pin_hours))
+        actions.append(f"prefetch:{episode.id}")
+
+
 def handle_webhook(session: Session, config: AppConfig, payload: dict) -> dict:
     event = _event_name(payload)
     item = find_inventory(session, payload)
@@ -123,33 +191,10 @@ def handle_webhook(session: Session, config: AppConfig, payload: dict) -> dict:
     actions: list[str] = []
 
     if event in {"playbackstart", "playbackstarted"}:
-        if item.status == InventoryStatus.archived:
-            enqueue_restore(session, item, priority=1, pin_until=pin_for(config.cache.user_restore_pin_hours))
-            actions.append("restore:1")
-            if item.media_type == MediaType.episode:
-                chosen = choose_restore_locations(item)
-                if chosen:
-                    barcode = chosen[0].tape_barcode
-                    tape = session.get(Tape, barcode)
-                    usable = (
-                        tape is not None
-                        and tape.in_library
-                        and tape.status not in OFF_LIMITS
-                    )
-                    if usable:
-                        for episode in _later_episodes(session, item):
-                            if episode.status != InventoryStatus.archived:
-                                continue
-                            if not _on_same_tape(episode, barcode):
-                                continue
-                            enqueue_restore(
-                                session,
-                                episode,
-                                priority=3,
-                                pin_until=pin_for(config.cache.prefetch_pin_hours),
-                            )
-                            actions.append(f"prefetch:{episode.id}")
+        _queue_playback_restore(session, config, item, actions)
     elif event in {"playbackprogress", "playbackprogresschanged"}:
+        if item.status == InventoryStatus.archived:
+            _queue_playback_restore(session, config, item, actions)
         percent = _progress_percent(payload)
         threshold = config.cache.progress_threshold
         if (

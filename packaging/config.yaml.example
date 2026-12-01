@@ -29,6 +29,7 @@ tape:
   dry_run: true
   changer_mode: dry_run
   changer_device: /dev/sg0
+  # Standalone LTFS device. Use the SCSI generic node (/dev/sgN), not /dev/st or /dev/nst.
   drive_device: /dev/nst0
   mtx_bin: mtx
   ltfs_bin: ltfs

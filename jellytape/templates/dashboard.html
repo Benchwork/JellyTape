@@ -9,6 +9,16 @@
     <input name="barcode" placeholder="Barcode, if the drive cannot read the label" class="min-w-72 flex-1 rounded border border-stone-700 bg-stone-900 px-3 py-2 text-sm">
     <button class="rounded bg-amber-400 px-3 py-2 text-sm font-semibold text-stone-950" type="submit">Confirm tape inserted</button>
   </form>
+  <div class="flex flex-wrap items-center gap-2">
+    <form method="post" action="/ui/tapes/unmount">
+      <input type="hidden" name="return_to" value="/">
+      <button class="rounded border border-stone-600 px-3 py-2 text-sm" type="submit">Unmount</button>
+    </form>
+    <form method="post" action="/ui/tapes/eject">
+      <input type="hidden" name="return_to" value="/">
+      <button class="rounded border border-stone-600 px-3 py-2 text-sm" type="submit">Eject</button>
+    </form>
+  </div>
   {% endif %}
 
   <div class="grid gap-4 md:grid-cols-2">

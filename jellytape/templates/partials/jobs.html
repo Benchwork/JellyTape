@@ -2,6 +2,7 @@
   <table class="w-full text-left text-sm">
     <thead class="bg-stone-900 text-xs uppercase tracking-widest text-stone-500">
       <tr>
+        <th class="px-3 py-2">When</th>
         <th class="px-3 py-2">Job</th>
         <th class="px-3 py-2">Status</th>
         <th class="px-3 py-2">File</th>
@@ -11,6 +12,7 @@
     <tbody>
       {% for job in jobs %}
       <tr class="border-t border-stone-800">
+        <td class="px-3 py-2 font-mono text-xs text-stone-300"><time class="job-time" datetime="{{ job.created_at }}">{{ job.created_label }}</time></td>
         <td class="px-3 py-2 font-mono">#{{ job.id }} {{ job.job_type }}<div class="text-xs text-stone-500">priority {{ job.priority }}</div></td>
         <td class="px-3 py-2">
           <span class="{% if job.status == 'waiting_for_tape' %}text-amber-300{% elif job.status == 'failed' %}text-red-300{% elif job.status == 'completed' %}text-emerald-300{% else %}text-stone-200{% endif %}">{{ job.status }}</span>
@@ -30,7 +32,7 @@
         </td>
       </tr>
       {% else %}
-      <tr><td class="px-3 py-6 text-stone-500" colspan="4">No jobs in the queue.</td></tr>
+      <tr><td class="px-3 py-6 text-stone-500" colspan="5">No jobs in the queue.</td></tr>
       {% endfor %}
     </tbody>
   </table>

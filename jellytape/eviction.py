@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from jellytape.catalog import has_in_library_verified_copy, verified_copy_numbers
 from jellytape.config import AppConfig
+from jellytape.errors import JellyTapeError
 from jellytape.jellyfin_client import JellyfinClient
 from jellytape.models import FileCategory, InventoryStatus, MediaInventory, MediaTapeLocation
 from jellytape.placeholders import apply_tape_badge, install_placeholder
@@ -59,7 +60,7 @@ def evict_one(session: Session, item: MediaInventory, config: AppConfig, client:
     item.status = InventoryStatus.archived
     session.flush()
     try:
-        install_placeholder(path, f"Archived on LTO tape. Restore to watch. {path.name}")
+        install_placeholder(path, "This video is being retrieved from tape.", config)
     except Exception:
         item.status = InventoryStatus.online_backed_up
         raise
@@ -73,6 +74,29 @@ def evict_one(session: Session, item: MediaInventory, config: AppConfig, client:
         except Exception:
             logger.exception("jellyfin refresh failed for %s", item.jellyfin_item_id)
     logger.info("evicted %s", item.local_path)
+
+
+def offload_if_on_tape(
+    session: Session,
+    item: MediaInventory,
+    config: AppConfig,
+    client: JellyfinClient | None,
+) -> str:
+    """Replace the disk file with the placeholder when a tape copy already exists.
+
+    Returns ``offloaded`` or ``already``. A file with no in-library tape copy
+    is left untouched.
+    """
+    if item.file_category != FileCategory.video or item.never_evict:
+        raise JellyTapeError(f"{item.local_path} cannot be offloaded")
+    if item.status == InventoryStatus.archived:
+        return "already"
+    if item.status in (InventoryStatus.queued_restore, InventoryStatus.restoring):
+        raise JellyTapeError(f"{item.local_path} is being restored")
+    if item.status != InventoryStatus.online_backed_up or not has_in_library_verified_copy(item):
+        raise JellyTapeError(f"{item.local_path} has no tape copy to stand in for")
+    evict_one(session, item, config, client)
+    return "offloaded"
 
 
 def evict_until_safe(

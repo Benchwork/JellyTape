@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+{% block title %}Library · JellyTape{% endblock %}
+{% block body %}
+<div class="space-y-6">
+  <div class="flex flex-wrap items-center gap-2">
+    <form method="post" action="/ui/library/restore-all">
+      <button class="rounded bg-sky-400 px-3 py-2 text-sm font-semibold text-stone-950" type="submit">Restore all</button>
+    </form>
+    <form method="post" action="/ui/library/offload-all">
+      <button class="rounded bg-amber-400 px-3 py-2 text-sm font-semibold text-stone-950" type="submit">Offload all</button>
+    </form>
+  </div>
+  <form method="post" action="/ui/library/offload-series" class="flex flex-wrap items-end gap-2">
+    <label class="flex min-w-64 flex-1 flex-col gap-1 text-xs uppercase tracking-widest text-stone-500">
+      Show
+      <input name="series_name" list="series-names" required placeholder="Series name" class="rounded border border-stone-700 bg-stone-900 px-3 py-2 text-sm normal-case tracking-normal text-stone-100">
+    </label>
+    <datalist id="series-names">
+      {% for name in series_names %}<option value="{{ name }}"></option>{% endfor %}
+    </datalist>
+    <button class="rounded border border-amber-700 px-3 py-2 text-sm text-amber-200" type="submit">Offload show</button>
+  </form>
+  <p class="text-sm text-stone-400">Restore copies a file back from tape. Offload replaces the disk file with the shared placeholder when a verified tape copy already exists. It does not write the tape again.</p>
+
+  <div class="overflow-hidden rounded-lg border border-stone-800">
+    <table class="w-full text-left text-sm">
+      <thead class="bg-stone-900 text-xs uppercase tracking-widest text-stone-500">
+        <tr>
+          <th class="px-3 py-2">Title</th>
+          <th class="px-3 py-2">Status</th>
+          <th class="px-3 py-2">Tape</th>
+          <th class="px-3 py-2"></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for item in items %}
+        <tr class="border-t border-stone-800">
+          <td class="px-3 py-2">
+            <div>{{ item.title }} {% if item.episode %}<span class="font-mono text-stone-400">{{ item.episode }}</span>{% endif %}</div>
+            <div class="max-w-md truncate font-mono text-xs text-stone-500" title="{{ item.name }}">{{ item.name }}</div>
+          </td>
+          <td class="px-3 py-2">{{ item.status }}</td>
+          <td class="px-3 py-2">{% if item.on_tape %}on tape{% else %}not on tape{% endif %}</td>
+          <td class="px-3 py-2 text-right">
+            <div class="flex justify-end gap-2">
+              {% if item.can_restore %}
+              <form method="post" action="/ui/library/{{ item.id }}/restore">
+                <button class="rounded border border-sky-700 px-2 py-1 text-xs text-sky-200" type="submit">Restore</button>
+              </form>
+              {% endif %}
+              {% if item.can_offload %}
+              <form method="post" action="/ui/library/{{ item.id }}/offload">
+                <button class="rounded border border-amber-700 px-2 py-1 text-xs text-amber-200" type="submit">Offload</button>
+              </form>
+              {% elif item.status == 'queued_restore' %}
+              <span class="text-xs text-stone-500">queued</span>
+              {% elif item.status == 'restoring' %}
+              <span class="text-xs text-stone-500">restoring</span>
+              {% elif item.status == 'archived' and not item.can_restore %}
+              <span class="text-xs text-stone-500">placeholder</span>
+              {% endif %}
+            </div>
+          </td>
+        </tr>
+        {% else %}
+        <tr><td class="px-3 py-6 text-stone-500" colspan="4">No videos in the catalog.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

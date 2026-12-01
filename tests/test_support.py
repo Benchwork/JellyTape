@@ -1,10 +1,13 @@
 """Parser, manifest, placeholder, and config tests."""
 
+import json
 from pathlib import Path
 
 from jellytape.config import load_config
+from tests.conftest import make_config
 from jellytape.manifest import parse_checksums, render_checksums, render_manifest, ManifestEntry
-from jellytape.placeholders import minimal_mkv
+from jellytape.placeholders import _ffmpeg_command, install_placeholder
+from jellytape.webhooks import _same_series, parse_webhook_body
 from jellytape.tape_driver import parse_mtx_status
 from jellytape.util import library_relative
 
@@ -57,11 +60,42 @@ def test_manifest_roundtrip():
     assert parsed[entries[0].relative_path] == "abc"
 
 
-def test_placeholder_mkv_is_matroska():
-    payload = minimal_mkv("Archived on LTO tape")
-    assert payload.startswith(bytes.fromhex("1a45dfa3"))
-    assert b"matroska" in payload
-    assert b"Archived on LTO tape" in payload
+def test_series_match_ignores_punctuation():
+    assert _same_series("Marvels Agent Carter", "Marvel's Agent Carter")
+    assert _same_series("Marvels.Agent.Carter.S01E01.HDTV.x264-KILLERS[ettv]", "Marvel's Agent Carter")
+    assert not _same_series("Marvel", "Marvel's Agent Carter")
+
+
+def test_webhook_body_accepts_the_plugin_json_string():
+    body = json.dumps(json.dumps({"NotificationType": "PlaybackProgress", "Path": "/media/episode.mp4"}))
+    assert parse_webhook_body(body)["NotificationType"] == "PlaybackProgress"
+    assert parse_webhook_body(json.dumps({"NotificationType": "PlaybackStart"}))["NotificationType"] == "PlaybackStart"
+
+
+def test_placeholder_command_is_a_five_minute_still(tmp_path: Path):
+    command = _ffmpeg_command("ffmpeg", tmp_path / "slate.png", tmp_path / "retrieving.mp4", ".mp4", 300)
+    assert command[command.index("-t") + 1] == "300"
+    assert "-tune" in command and command[command.index("-tune") + 1] == "stillimage"
+    assert command[-1].endswith("retrieving.mp4")
+
+
+def test_placeholder_link_is_replaced_without_changing_the_shared_video(tmp_path: Path):
+    from jellytape.util import copy_with_hash
+
+    cfg = make_config(tmp_path)
+    library_file = tmp_path / "library" / "Movies" / "Zed (1990)" / "Zed (1990).mkv"
+    library_file.parent.mkdir(parents=True)
+    library_file.write_bytes(b"original")
+    install_placeholder(library_file, "This video is being retrieved from tape.", cfg)
+    shared = (Path(cfg.data_dir) / "placeholders" / "retrieving.mkv").resolve()
+    shared_bytes = shared.read_bytes()
+    assert library_file.samefile(shared)
+    restored = tmp_path / "restored.mkv"
+    restored.write_bytes(b"real-video")
+    copy_with_hash(restored, library_file)
+    assert library_file.read_bytes() == b"real-video"
+    assert not library_file.samefile(shared)
+    assert shared.read_bytes() == shared_bytes
 
 
 def test_library_relative(tmp_path: Path):

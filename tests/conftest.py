@@ -103,6 +103,18 @@ class LibraryEnv:
         reset_db()
 
 
+@pytest.fixture(autouse=True)
+def stub_shared_placeholders(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Eviction tests link to a tiny stand-in instead of encoding a five-minute video."""
+
+    def build(target: Path, suffix: str, duration: int = 300) -> None:
+        del suffix, duration
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"JELLYTAPE-PLACEHOLDER")
+
+    monkeypatch.setattr("jellytape.placeholders.build_shared_placeholder", build)
+
+
 @pytest.fixture
 def env(tmp_path: Path) -> LibraryEnv:
     library = LibraryEnv(tmp_path)

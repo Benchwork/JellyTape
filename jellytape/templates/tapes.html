@@ -41,12 +41,30 @@
     <button class="rounded bg-stone-100 px-3 py-2 text-sm font-semibold text-stone-950" type="submit">Vault selected tapes</button>
   </form>
 
+  {% if changer_mode == "standalone" %}
+  <section class="flex flex-wrap items-center gap-2">
+    <form method="post" action="/ui/tapes/unmount">
+      <input type="hidden" name="return_to" value="/tapes">
+      <button class="rounded border border-stone-600 px-3 py-2 text-sm" type="submit">Unmount</button>
+    </form>
+    <form method="post" action="/ui/tapes/eject">
+      <input type="hidden" name="return_to" value="/tapes">
+      <button class="rounded border border-stone-600 px-3 py-2 text-sm" type="submit">Eject</button>
+    </form>
+    <p class="text-sm text-stone-400">Unmount releases the drive and leaves the cartridge in. Eject unmounts, then ejects it.</p>
+  </section>
+  {% endif %}
+
   <section class="grid gap-6 md:grid-cols-2">
     <form method="post" action="/ui/tapes/format" class="space-y-3 rounded-lg border border-stone-800 bg-stone-900 p-4">
-      <h2 class="text-sm font-semibold uppercase tracking-widest text-stone-400">Format blank tape</h2>
-      <p class="text-sm text-stone-400">Standalone mode runs <span class="font-mono">mkltfs</span> and registers the new barcode. Library and dry-run modes keep using their own inventory.</p>
-      <input name="barcode" required placeholder="B00001L8" class="w-full rounded border border-stone-700 bg-stone-950 px-3 py-2 font-mono text-sm">
-      <button class="rounded bg-amber-400 px-3 py-2 text-sm font-semibold text-stone-950" type="submit">Format blank tape (mkltfs)</button>
+      <h2 class="text-sm font-semibold uppercase tracking-widest text-stone-400">Format new cartridge</h2>
+      <p class="text-sm text-stone-400">Format blank tape with <span class="font-mono">mkltfs</span>. This erases the cartridge in the drive and registers its barcode. The LTFS serial is the first 6 characters.</p>
+      <input name="barcode" required placeholder="000163L6" class="w-full rounded border border-stone-700 bg-stone-950 px-3 py-2 font-mono text-sm">
+      <label class="flex items-center gap-2 text-sm text-stone-300">
+        <input name="confirm_erase" type="checkbox" value="yes" required>
+        Erase the cartridge that is in the drive
+      </label>
+      <button class="rounded bg-amber-400 px-3 py-2 text-sm font-semibold text-stone-950" type="submit">Format new cartridge</button>
     </form>
 
     <form method="post" action="/ui/export" class="space-y-3 rounded-lg border border-stone-800 bg-stone-900 p-4">

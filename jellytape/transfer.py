@@ -92,6 +92,8 @@ class Transfer:
             if item.status == InventoryStatus.archived:
                 raise JellyTapeError(f"{item.local_path} is an archived placeholder; not writing it to tape")
             source = Path(item.local_path)
+            if source.is_symlink():
+                raise JellyTapeError(f"{item.local_path} is a placeholder link; not writing it to tape")
             if not source.exists():
                 raise FileNotFoundError(item.local_path)
             size = source.stat().st_size
@@ -180,7 +182,10 @@ class Transfer:
                         job.status = JobStatus.completed
                         job.source_tape_barcode = barcode
                         job.target_copy_number = copy_number
-                restore_poster(item, self.config)
+                try:
+                    restore_poster(item, self.config)
+                except OSError:
+                    logger.warning("restored inventory %s but could not restore its poster", inventory_id)
                 if self.client is not None and jellyfin_id:
                     try:
                         self.client.refresh_item(jellyfin_id)
@@ -189,6 +194,8 @@ class Transfer:
                 self.stats["restored"] += 1
                 logger.info("restored inventory %s from %s copy %s", inventory_id, barcode, copy_number)
                 return
+            except TapeNotInserted:
+                raise
             except Exception as exc:
                 last_error = exc
                 logger.warning("restore of inventory %s from %s failed: %s", inventory_id, barcode, exc)

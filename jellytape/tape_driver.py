@@ -12,6 +12,7 @@ import logging
 import shutil
 import subprocess
 import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -19,6 +20,14 @@ from jellytape.config import AppConfig, resolved_changer_mode
 from jellytape.errors import DriveError, TapeNotInLibrary, TapeNotInserted
 
 logger = logging.getLogger(__name__)
+
+
+def ltfs_serial(barcode: str) -> str:
+    """mkltfs ``-s`` is exactly 6 alphanumeric characters. ``000162L6`` uses ``000162``."""
+    serial = "".join(char for char in barcode if char.isalnum())[:6]
+    if len(serial) < 6:
+        raise DriveError("barcode needs 6 alphanumeric characters for the LTFS serial")
+    return serial
 
 
 @dataclass
@@ -438,6 +447,12 @@ class LibrarySession:
         for other, loaded in list(self.mounted.items()):
             if loaded == barcode and other != drive_index:
                 self.release(other)
+        already = self._loaded(drive_index)
+        if already == barcode:
+            path = self.driver.mount(drive_index)
+            self.mounted[drive_index] = barcode
+            self.paths[drive_index] = path
+            return path
         self.release(drive_index)
         self.driver.load(barcode, drive_index)
         path = self.driver.mount(drive_index)
@@ -462,6 +477,13 @@ class LibrarySession:
 
     def close(self) -> None:
         self.release(None)
+
+    def _loaded(self, drive_index: int) -> str | None:
+        try:
+            return self.driver.loaded_barcode(drive_index)
+        except Exception:
+            logger.exception("could not read the cartridge in drive %s", drive_index)
+            return None
 
 
 class StandaloneTapeDriver:
@@ -504,8 +526,11 @@ class StandaloneTapeDriver:
                         found = None
                 if found:
                     self._label = found
+                    self._mounted = True
                     if self.expected_barcode == found:
                         self.alert = None
+                else:
+                    self._label = None
             return self._label
 
     def request_tape(self, barcode: str) -> None:
@@ -548,30 +573,38 @@ class StandaloneTapeDriver:
         barcode = barcode.strip()
         if not barcode:
             raise DriveError("barcode is required")
+        serial = ltfs_serial(barcode)
+        manifest = f"JellyTape LTFS volume\nBarcode: {barcode}\nRole: blank\n"
         with self._lock:
             if self.hardware:
+                self.unmount(0)
                 _run(
-                    [self.config.tape.mkltfs_bin, "-d", self.device, "-s", barcode, "-n", barcode, "-f"],
+                    [self.config.tape.mkltfs_bin, "-d", self.device, "-s", serial, "-n", barcode, "-f"],
                     timeout=3600,
                 )
-            dest = self.root / "tapes" / barcode
-            if dest.exists() and not self.hardware:
-                shutil.rmtree(dest)
-            dest.mkdir(parents=True, exist_ok=True)
-            (dest / "TAPE_MANIFEST.txt").write_text(
-                f"JellyTape LTFS volume\nBarcode: {barcode}\nRole: blank\n",
-                encoding="utf-8",
-            )
+                self._label = barcode
+                self._mounted = False
+                self._mount_hardware()
+                (self.mount_point / "TAPE_MANIFEST.txt").write_text(manifest, encoding="utf-8")
+            else:
+                dest = self.root / "tapes" / barcode
+                if dest.exists():
+                    shutil.rmtree(dest)
+                dest.mkdir(parents=True, exist_ok=True)
+                (dest / "TAPE_MANIFEST.txt").write_text(manifest, encoding="utf-8")
             self._label = barcode
-            self._mounted = False
             self.alert = None
             self.expected_barcode = None
 
     def eject(self) -> None:
         with self._lock:
             self.unmount(0)
+            if self.hardware:
+                self._eject_cartridge()
             self._label = None
             self._mounted = False
+            self.alert = None
+            self.expected_barcode = None
 
     def refresh_status(self) -> LibrarySnapshot:
         with self._lock:
@@ -585,6 +618,13 @@ class StandaloneTapeDriver:
     def loaded_barcode(self, drive_index: int) -> str | None:
         del drive_index
         with self._lock:
+            if self.hardware:
+                found = self._barcode_from_mount()
+                if found:
+                    self._label = found
+                    self._mounted = True
+                    return found
+                return None
             return self._label if self._mounted else None
 
     def load(self, barcode: str, drive_index: int) -> None:
@@ -621,12 +661,26 @@ class StandaloneTapeDriver:
     def unmount(self, drive_index: int) -> None:
         del drive_index
         with self._lock:
-            if self.hardware and self._mounted:
+            if self.hardware and (self._mounted or self.mount_point.is_mount()):
                 try:
                     _run([self.config.tape.umount_bin, str(self.mount_point)], timeout=180)
                 except DriveError:
                     _run(["fusermount", "-u", str(self.mount_point)], timeout=180)
             self._mounted = False
+
+    def _eject_cartridge(self) -> None:
+        name = Path(self.device).name
+        if name.startswith(("st", "nst")):
+            _run(["mt", "-f", self.device, "eject"], timeout=180)
+            return
+        try:
+            _run(["sg_start", "--eject", self.device], timeout=180)
+        except DriveError as exc:
+            nst = Path("/dev/nst0")
+            if name.startswith("sg") and nst.exists():
+                _run(["mt", "-f", str(nst), "eject"], timeout=180)
+                return
+            raise DriveError(f"could not eject {self.device}: {exc}") from exc
 
     def tape_dir(self, barcode: str) -> Path:
         with self._lock:
@@ -636,11 +690,24 @@ class StandaloneTapeDriver:
 
     def _mount_hardware(self) -> None:
         self.mount_point.mkdir(parents=True, exist_ok=True)
-        _run(
-            [self.config.tape.ltfs_bin, "-o", f"devname={self.device}", str(self.mount_point)],
-            timeout=600,
-        )
-        self._mounted = True
+        command = [self.config.tape.ltfs_bin, "-o", f"devname={self.device}", str(self.mount_point)]
+        last: DriveError | None = None
+        for attempt in range(6):
+            try:
+                _run(command, timeout=600)
+                self._mounted = True
+                return
+            except DriveError as exc:
+                last = exc
+                text = str(exc)
+                busy = "(16)" in text or "Device or resource busy" in text or "Cannot open device" in text
+                if not busy or attempt == 5:
+                    raise
+                delay = min(2**attempt, 8)
+                logger.info("tape device busy, retrying mount in %ss", delay)
+                time.sleep(delay)
+        if last is not None:
+            raise last
 
     def _barcode_from_mount(self) -> str | None:
         manifest = self.mount_point / "TAPE_MANIFEST.txt"

@@ -36,13 +36,26 @@ sh scripts/start.sh
 
 Either script creates `.venv`, installs `requirements.txt`, and runs `python -m jellytape`. The operator console and API listen on `127.0.0.1:8787`. Open `http://127.0.0.1:8787/` for the dashboard. Interactive API docs are at `http://127.0.0.1:8787/docs`.
 
-On Debian or Ubuntu, install the release package instead of copying the tree by hand:
+On Debian or Ubuntu, install the release package instead of copying the tree by hand. Each package matches one Python minor version:
 
 ```sh
-sudo apt install ./jellytape_0.2.0-1_amd64.deb
+# Debian 13, Python 3.13
+sudo apt install ./jellytape_0.3.0-1_amd64.deb
+
+# Debian 12, Python 3.11
+sudo apt install ./jellytape_0.3.0-1_debian12_amd64.deb
 ```
 
 The package is built for one Python minor version and one CPU architecture (the machine that ran `packaging/build-deb.sh`). It unpacks to `/opt/jellytape`, creates a virtualenv from the bundled wheels, and installs `jellytape.service`. Configuration is `/etc/jellytape/config.yaml`. The catalog and staging files live in `/var/lib/jellytape`. The service runs as the `jellytape` user. `apt purge jellytape` removes that catalog directory. Rebuild the package with `sh packaging/build-deb.sh` on a Debian or Ubuntu host that has `python3-pip` and `dpkg-deb`.
+
+Debian 12 does not ship `ltfs` or `mkltfs`. The release includes a separate package built from Linear Tape File System 2.4.9.0 (format specification 2.4.0). It installs the compiled `ltfs`, `mkltfs`, and `ltfsck` binaries under `/usr/local` and does not format a cartridge:
+
+```sh
+sudo apt install ./ltfs_2.4.9.0-1_debian12_amd64.deb
+sudo usermod -aG tape jellytape
+```
+
+That package is linked against Debian 12 libraries (`libfuse2`, `libicu72`, `libperl5.36`, `libsnmp40`). Add `jellytape` to the `tape` group so it can open `/dev/sg*` and `/dev/nst*`, then restart the service. LTFS mounts through the SCSI generic device (`/dev/sgN`). Leave `/dev/st` and `/dev/nst` unused while the volume is mounted. Rebuild the package on a machine that already has this LTFS install with `sh packaging/build-ltfs-deb.sh`.
 
 On Windows the same venv process can be registered with NSSM; the start script has the command.
 
@@ -65,7 +78,7 @@ Set `server.admin_token` in `config.yaml` before exposing the port beyond localh
 | `jellyfin.webhook_token` | | If set, webhooks must send `X-Webhook-Token` or `Authorization: Bearer`. |
 | `changer_mode` | `dry_run` | `dry_run` simulates the library. `standalone` is one external drive and skips `mtx`. `library` uses `mtx` and `ltfs`. This overrides `tape.dry_run`. |
 | `tape.dry_run` | follows `changer_mode` | Kept so older configs still load. `true` means `dry_run` when `changer_mode` is omitted. |
-| `tape.drive_device` | `/dev/nst0` | Standalone drive, for example `/dev/nst0`. |
+| `tape.drive_device` | `/dev/nst0` | Standalone drive. LTFS wants the SCSI generic node, for example `/dev/sg5`. |
 | `tape.changer_device` | `/dev/sg0` | Changer device passed to `mtx -f` in `library` mode. |
 | `ntfy_webhook_url` | empty | If set, a standalone insert request is POSTed here (ntfy). |
 | `tape.capacity_bytes` | 12 TB | Logical capacity recorded for each new barcode. |
@@ -154,9 +167,11 @@ POST http://<tape-host>:8787/webhook/jellyfin
 | Event | Behavior |
 | --- | --- |
 | `PlaybackStart` | If the item is `archived`, queue a restore at priority 1 and pin it for 48 hours. For an episode, also queue later episodes of that season that reside on the same in-library cartridge, at priority 3, pinned for 24 hours. |
-| `PlaybackProgress` | At or above `progress_threshold` (50%) on an episode, look at `episode_number + 1`. If that episode is online, extend `pin_until` by 24 hours. If it is archived or already queued, queue or promote a restore at priority 2 and pin it for 48 hours. |
+| `PlaybackProgress` | An archived item is restored the same way as `PlaybackStart`, so a missed start event still copies the file back. At or above `progress_threshold` (50%) on an episode, look at `episode_number + 1`. If that episode is online, extend `pin_until` by 24 hours. If it is archived or already queued, queue or promote a restore at priority 2 and pin it for 48 hours. |
 
 Both events update `last_accessed`. Unknown items return HTTP 200 so Jellyfin does not retry forever. An in-progress prefetch is promoted rather than duplicated when playback crosses 50%.
+
+The Jellyfin webhook plugin sends the JSON object as a JSON string. JellyTape decodes that body twice. An item is matched by Jellyfin item id, then by exact path, then by series, season, and episode. Series names are compared with punctuation removed, and a stored release-folder name that starts with the Jellyfin title also matches. Item ids are stored in the form the webhook sends.
 
 Job priority, lowest number first:
 
@@ -177,7 +192,9 @@ When `cache.disk_path` is at or above `high_water_mark`, the worker selects vide
 - every required copy number is verified
 - at least one verified copy is on an in-library tape that is not vaulted, degraded, or retired
 
-The oldest `last_accessed` (then `created_at`) goes first. The video path is replaced with a tiny Matroska placeholder, the poster gets a red `[TAPE]` badge, `status` becomes `archived`, and Jellyfin is asked to refresh the item. The original poster is kept under `data/poster_backups` and put back when the file is restored. `.srt` and `.nfo` files are not touched. The catalog remembers the original byte size; the placeholder is not written to tape.
+The oldest `last_accessed` (then `created_at`) goes first. The video path is replaced with a symlink to a shared 5-minute still-image video stored outside the Jellyfin library in `data/placeholders/` (`retrieving.mp4`, `retrieving.mkv`, `retrieving.avi`, and `retrieving.ts`). The picture says the title is being retrieved from tape. Many library paths share that one file. A restore replaces the directory entry and does not overwrite the shared video. The poster gets a red `[TAPE]` badge, `status` becomes `archived`, and Jellyfin is asked to refresh the item. The original poster is kept under `data/poster_backups` and put back when the file is restored. `.srt` and `.nfo` files are not touched. The catalog remembers the original byte size; the placeholder is not written to tape.
+
+The Library page can do the same replacement without waiting for the high-water mark. **Offload** runs only when the video is `online_backed_up` and a verified in-library tape copy already exists. It does not write the tape again. **Restore** queues a copy back from that tape. **Offload all** and **Restore all** act on the catalog. **Offload show** acts on one series name.
 
 ## Standalone export
 
@@ -193,29 +210,35 @@ curl -X POST http://127.0.0.1:8787/admin/export-to-tapes \
 
 ## Standalone drive
 
-`changer_mode: standalone` never calls `mtx`. Jobs use `tape.drive_device` (for example `/dev/nst0`). When the mounted LTFS volume is not the barcode the job needs, the job stays `waiting_for_tape`, the dashboard shows **Insert tape BARCODE**, and JellyTape POSTs that same line to `ntfy_webhook_url` if it is set. The worker polls the mount for a `TAPE_MANIFEST.txt` line `Barcode:`. You can also press **Confirm tape inserted** or `POST /admin/tapes/confirm-inserted`. **Format blank tape** runs `mkltfs -d <drive> -s <barcode> -n <barcode> -f` and registers the new volume. On a machine with no device node, including the tests, the same wait/confirm/format flow uses directories under `data/sim-library/standalone`.
+`changer_mode: standalone` never calls `mtx`. Jobs use `tape.drive_device`. Point that at the SCSI generic device LTFS opens, for example `/dev/sg5`. When the mounted LTFS volume is not the barcode the job needs, the job stays `waiting_for_tape`, the dashboard shows **Insert tape BARCODE**, and JellyTape POSTs that same line to `ntfy_webhook_url` if it is set. The worker reads a `TAPE_MANIFEST.txt` line `Barcode:` from the mount. You can also press **Confirm tape inserted** or `POST /admin/tapes/confirm-inserted`.
+
+**Unmount** releases the filesystem and leaves the cartridge in the drive. **Eject** unmounts, then ejects the cartridge (`sg_start --eject` for an `sg` device, otherwise `mt -f <device> eject`). **Format new cartridge** erases the cartridge that is in the drive. The form requires the erase checkbox. `mkltfs -s` is the first 6 alphanumeric characters of the barcode (`000162` for `000162L6`) and `-n` is the full barcode. After the format, JellyTape mounts the volume, writes `Barcode:` into `TAPE_MANIFEST.txt`, and registers the tape. A new barcode becomes a Mirror when a Primary is already in the catalog. On a machine with no device node, including the tests, the same wait/confirm/format flow uses directories under `data/sim-library/standalone`.
+
+A restart returns any job left in `processing` to `pending`, then the worker continues. The job queue on the dashboard shows each job's date and time, newest first. The worker still runs the highest-priority pending job.
 
 ## Web UI
 
 The pages are Jinja2, HTMX, and the Tailwind CDN. There is no frontend build.
 
-- `/` shows drive status, the insert-tape banner in standalone mode, cache disk usage against `high_water_mark`, and the job queue. Pending and waiting jobs can be cancelled. Failed jobs can be retried.
-- `/tapes` lists cartridges, free space, and each manifest. From here you can vault selected mirror tapes, rebuild missing in-library mirrors, format a blank, and export a series onto spare tapes.
+- `/` shows drive status, the insert-tape banner in standalone mode, **Unmount** and **Eject**, cache disk usage against `high_water_mark`, and the job queue. The queue shows date and time with the newest job at the top. Pending and waiting jobs can be cancelled. Failed jobs can be retried.
+- `/library` lists catalog videos. **Offload** swaps in the shared placeholder when a tape copy already exists. **Restore** queues the copy back. **Offload all**, **Restore all**, and **Offload show** apply those actions in bulk.
+- `/tapes` lists cartridges, free space, and each manifest. From here you can vault selected mirror tapes, rebuild missing in-library mirrors, unmount, eject, format a new cartridge, and export a series onto spare tapes.
 - `/settings` edits `changer_mode`, `drive_device`, `changer_device`, `drive_count`, `redundancy_count`, `high_water_mark`, the Jellyfin URL and API key, and `ntfy_webhook_url`. Saving rewrites `config.yaml` (comments are dropped). A mode or drive-device change swaps the driver without a restart. Leave the API key blank to keep the current one.
 
 ## HTTP API
 
 | Method | Path | Body |
 | --- | --- | --- |
-| `GET` | `/` | Operator dashboard |
-| `GET` | `/tapes` | Cartridges, vault, rebuild, export, format |
+| `GET` | `/` | Operator dashboard, job queue, unmount, and eject |
+| `GET` | `/library` | Offload a file that is already on tape, or queue a restore |
+| `GET` | `/tapes` | Cartridges, vault, rebuild, export, unmount, eject, and format |
 | `GET` | `/settings` | Edit `config.yaml` |
 | `GET` | `/health` | Database counts, changer mode, and drive settings |
 | `POST` | `/admin/ingest-library` | Optional `{"jellyfin_items": [...]}` to supply metadata instead of calling Jellyfin |
 | `POST` | `/admin/tapes/sync-inventory` | Optional `{"copy_role": "primary"\|"mirror"}` for new barcodes |
 | `POST` | `/admin/tapes/vault` | `{"barcodes": ["M00001L8"]}` |
 | `POST` | `/admin/tapes/confirm-inserted` | Optional `{"barcode": "P00001L8"}`. Standalone only. Requeues jobs waiting for that label. |
-| `POST` | `/admin/tapes/format` | `{"barcode": "B00001L8"}`. Standalone only. Runs `mkltfs` and registers the barcode. |
+| `POST` | `/admin/tapes/format` | `{"barcode": "000163L6"}`. Standalone only. Runs `mkltfs` with a 6-character serial and registers the barcode. |
 | `POST` | `/admin/tapes/mark` | `{"barcode": "M00001L8", "status": "active"}` |
 | `GET` | `/admin/tapes` | All tape rows |
 | `POST` | `/admin/rebuild-mirrors` | none |
@@ -260,7 +283,7 @@ config.yaml         runtime configuration
 scripts/start.ps1   Windows venv launcher
 scripts/start.sh    Linux venv launcher
 deploy/jellytape.service
-packaging/          Debian package build (wheels + systemd unit)
+packaging/          Debian package builds (JellyTape wheels, and the LTFS binaries)
 tests/              dry-run lifecycle tests
 ```
 
@@ -273,7 +296,7 @@ tests/              dry-run lifecycle tests
 .\.venv\Scripts\python -m pytest
 ```
 
-The tests use temporary SQLite databases and the simulator. They cover oldest-first ingest and sidecar linking, refusal to span a file, vault plus Mirror rebuild from disk and from a Primary tape (one drive and two drives), webhook prefetch, lookahead, and Mirror failover, video-only eviction, and standalone export.
+The tests use temporary SQLite databases and the simulator. They cover oldest-first ingest and sidecar linking, refusal to span a file, vault plus Mirror rebuild from disk and from a Primary tape (one drive and two drives), webhook prefetch, lookahead, and Mirror failover, video-only eviction onto the shared placeholder, library offload and restore, standalone confirm/format/eject, and a job left `processing` by a restart.
 
 ## Logs
 
