@@ -4,7 +4,7 @@
 set -eu
 
 TAG=${TAG:-v2.4.9.0-10523}
-VERSION=${VERSION:-2.4.9.0}
+LTFS_VERSION=${LTFS_VERSION:-2.4.9.0}
 ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 
 if [ ! -r /etc/os-release ]; then
@@ -79,12 +79,13 @@ case ", $depends," in
     *,\ fuse,*) ;;
     *) depends="$depends, fuse" ;;
 esac
+echo "Depends: $depends"
 
 arch=$(dpkg --print-architecture)
 size=$(du -sk "$stage" | cut -f1)
 cat > "$stage/DEBIAN/control" << EOF
 Package: ltfs
-Version: ${VERSION}-1
+Version: ${LTFS_VERSION}-1
 Section: utils
 Priority: optional
 Architecture: ${arch}
@@ -92,13 +93,13 @@ Depends: ${depends}
 Maintainer: Peter C. <Pac1.mi@gmail.com>
 Installed-Size: ${size}
 Homepage: https://github.com/LinearTapeFileSystem/ltfs
-Description: Linear Tape File System ${VERSION} for Debian ${SUITE}
+Description: Linear Tape File System ${LTFS_VERSION} for Debian ${SUITE}
  ltfs, mkltfs, and ltfsck built from Linear Tape File System ${TAG}
  (format specification 2.4.0) and linked against Debian ${SUITE}.
  Installs under /usr/local and does not format a cartridge.
 EOF
 
 mkdir -p "$ROOT/dist"
-name="ltfs_${VERSION}-1_debian${SUITE}_${arch}.deb"
+name="ltfs_${LTFS_VERSION}-1_debian${SUITE}_${arch}.deb"
 dpkg-deb --root-owner-group --build "$stage" "$ROOT/dist/$name"
 echo "$ROOT/dist/$name"
