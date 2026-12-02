@@ -60,7 +60,21 @@ sudo apt install ./ltfs_2.4.9.0-1_debian13_amd64.deb
 sudo usermod -aG tape jellytape
 ```
 
-The Debian 12 package is linked against `libfuse2`, `libicu72`, `libperl5.36`, and `libsnmp40`. The Debian 13 package depends on `libfuse2t64`, `libicu76`, `libsnmp40t64`, `libxml2`, `libuuid1`, and `fuse`. Add `jellytape` to the `tape` group so it can open `/dev/sg*` and `/dev/nst*`, then restart the service. LTFS mounts through the SCSI generic device (`/dev/sgN`). Leave `/dev/st` and `/dev/nst` unused while the volume is mounted. Rebuild a Debian 13 package with `sh packaging/build-ltfs-from-source.sh` inside Debian 13. On a machine that already has LTFS installed, `sh packaging/build-ltfs-deb.sh` packs that install for Debian 12.
+The Debian 12 package is linked against `libfuse2`, `libicu72`, `libperl5.36`, and `libsnmp40`.
+
+`apt` installs these dependencies for `ltfs_2.4.9.0-1_debian13_amd64.deb`. The package itself ships `libltfs.so.0`.
+
+| Package | Version | What it supplies |
+| --- | --- | --- |
+| `libc6` | `>= 2.38` | `libc.so.6` |
+| `libfuse2t64` | `>= 2.8` | `libfuse.so.2` |
+| `libicu76` | `>= 76.1-1~` | `libicuuc.so.76`. Also pulls `libgcc-s1` and `libstdc++6` |
+| `libsnmp40t64` | `>= 5.9.4+dfsg` | `libnetsnmp.so.40` and `libnetsnmpagent.so.40`. Also pulls `libperl5.40`, `libssl3t64`, `libwrap0`, `libpci3`, `libsensors5`, and `libsnmp-base` |
+| `libuuid1` | `>= 2.16` | `libuuid.so.1` |
+| `libxml2` | `>= 2.7.4` | `libxml2.so.2`. Also pulls `zlib1g` and `liblzma5` |
+| `fuse` | | Transitional package. Depends on `fuse3`, which provides `fusermount` |
+
+Add `jellytape` to the `tape` group so it can open `/dev/sg*` and `/dev/nst*`, then restart the service. LTFS mounts through the SCSI generic device (`/dev/sgN`). Leave `/dev/st` and `/dev/nst` unused while the volume is mounted. Rebuild a Debian 13 package with `sh packaging/build-ltfs-from-source.sh` inside Debian 13. On a machine that already has LTFS installed, `sh packaging/build-ltfs-deb.sh` packs that install for Debian 12.
 
 On Windows the same venv process can be registered with NSSM; the start script has the command.
 
