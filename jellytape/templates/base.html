@@ -26,18 +26,19 @@
 </head>
 <body class="min-h-screen bg-stone-950 text-stone-100">
   <header class="border-b border-stone-800 bg-stone-950/90">
-    <div class="mx-auto flex max-w-5xl items-center gap-6 px-4 py-4">
+    <div class="mx-auto flex max-w-5xl flex-wrap items-center gap-x-6 gap-y-3 px-4 py-4">
       <a href="/" class="text-lg font-semibold tracking-wide text-amber-200">JellyTape</a>
-      <nav class="flex gap-4 text-sm">
+      <nav class="flex flex-wrap gap-x-4 gap-y-2 text-sm">
         <a href="/" class="{% if active == 'dashboard' %}text-amber-300{% else %}text-stone-400{% endif %}">Dashboard</a>
         <a href="/library" class="{% if active == 'library' %}text-amber-300{% else %}text-stone-400{% endif %}">Library</a>
         <a href="/tapes" class="{% if active == 'tapes' %}text-amber-300{% else %}text-stone-400{% endif %}">Tapes</a>
         <a href="/settings" class="{% if active == 'settings' %}text-amber-300{% else %}text-stone-400{% endif %}">Settings</a>
+        <a href="/help" class="{% if active == 'help' %}text-amber-300{% else %}text-stone-400{% endif %}">Help</a>
       </nav>
       <span class="ml-auto font-mono text-xs uppercase tracking-widest text-stone-500">{{ changer_mode }}</span>
     </div>
   </header>
-  <main class="mx-auto max-w-5xl px-4 py-6">
+  <main class="mx-auto px-4 py-6 {% block main_class %}max-w-5xl{% endblock %}">
     {% if notice %}
     <p class="mb-4 rounded border border-emerald-800 bg-emerald-950 px-3 py-2 text-sm text-emerald-100">{{ notice }}</p>
     {% endif %}

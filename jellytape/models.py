@@ -15,7 +15,8 @@ from sqlalchemy import (
     String,
     UniqueConstraint,
 )
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+from sqlalchemy import event
+from sqlalchemy.orm import DeclarativeBase, Mapped, attributes, mapped_column, relationship
 
 from jellytape.util import utcnow
 
@@ -171,7 +172,17 @@ class Job(Base):
     priority: Mapped[int] = mapped_column(Integer, nullable=False, default=4)
     status: Mapped[JobStatus] = mapped_column(_enum(JobStatus), nullable=False, default=JobStatus.pending)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
     expected_barcode: Mapped[str | None] = mapped_column(String, nullable=True)
     detail: Mapped[str | None] = mapped_column(String, nullable=True)
 
     inventory: Mapped[MediaInventory] = relationship(back_populates="jobs")
+
+
+@event.listens_for(Job.status, "set")
+def _stamp_job_status(job: Job, value, oldvalue, _initiator) -> None:
+    """Remember when a job last changed so the dashboard clock moves with it."""
+    if oldvalue is attributes.NO_VALUE or oldvalue is attributes.NEVER_SET:
+        return
+    if oldvalue != value:
+        job.updated_at = utcnow()

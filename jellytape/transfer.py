@@ -76,7 +76,17 @@ class Transfer:
         self.stats = {"staged_files": 0, "direct_copies": 0, "archived": 0, "restored": 0, "rebuilt": 0}
 
     def preferred_barcode(self, drive_index: int = 0) -> str | None:
-        return self.mounts.mounted.get(drive_index)
+        mounted = self.mounts.mounted.get(drive_index)
+        if mounted:
+            return mounted
+        current = getattr(self.mounts.driver, "current_label", None)
+        if current is None:
+            return None
+        try:
+            return current()
+        except Exception:
+            logger.exception("could not read the loaded tape barcode")
+            return None
 
     def archive(self, job_id: int) -> None:
         with session_scope() as session:
@@ -98,13 +108,17 @@ class Transfer:
                 raise FileNotFoundError(item.local_path)
             size = source.stat().st_size
             role = role_for_copy(copy_number)
+            pinned = (job.target_tape_barcode or "").strip() or None
+            if pinned and self.preferred_barcode() != pinned:
+                raise TapeNotInserted(pinned)
             tape = select_write_tape(
                 session,
                 role=role,
                 file_size=size,
                 buffer=self.config.tape.safety_buffer_bytes,
                 capacity=self.config.tape.capacity_bytes,
-                preferred_barcode=self.preferred_barcode(),
+                preferred_barcode=pinned or self.preferred_barcode(),
+                only_barcode=pinned is not None,
             )
             barcode = tape.barcode
             relative = relative_for(item, self.config)

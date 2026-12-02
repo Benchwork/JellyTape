@@ -1,0 +1,120 @@
+{% extends "base.html" %}
+{% block title %}Help · JellyTape{% endblock %}
+{% block body %}
+<article class="space-y-10 text-sm leading-6 text-stone-300">
+  <header class="space-y-3">
+    <h1 class="text-lg font-semibold text-stone-100">Using JellyTape</h1>
+    <p>JellyTape copies the Jellyfin library onto tape and puts a file back on disk when someone presses play. The first cartridge is the primary copy. A second cartridge is the mirror. Sidecars such as subtitles and NFO files stay on disk.</p>
+    <nav class="flex flex-wrap gap-x-4 gap-y-2 text-amber-300">
+      <a href="#start">Getting started</a>
+      <a href="#everyday">Everyday use</a>
+      <a href="#one-drive">One drive</a>
+      <a href="#playback">Playback</a>
+      <a href="#second-copy">Second copy</a>
+      <a href="#troubleshoot">Troubleshooting</a>
+    </nav>
+  </header>
+
+  <section id="start" class="space-y-3">
+    <h2 class="text-sm font-semibold uppercase tracking-widest text-stone-400">Getting started</h2>
+    <p>Do this once on the tape host. The other sections on this page are for day-to-day work.</p>
+    <ol class="list-decimal space-y-2 pl-5">
+      <li>Install the JellyTape package for this machine's Debian and Python version, and the separate LTFS package on Debian 12. Installing LTFS does not format a tape.</li>
+      <li>Add the <span class="font-mono">jellytape</span> user to the <span class="font-mono">tape</span> group and to the group that can write the media folders. Restart the service so those groups apply.</li>
+      <li>Open <a class="text-amber-300" href="/settings">Settings</a>. Set the mode to <span class="font-mono">standalone</span> for one drive, or <span class="font-mono">library</span> for a robot. Set <span class="font-mono">Drive device</span> to the tape's SCSI generic node, such as <span class="font-mono">/dev/sg5</span>, and <span class="font-mono">Tape mount</span> to the folder LTFS should use, such as <span class="font-mono">/mnt/ltfs0</span>. Set the Jellyfin URL. Add the folders you want copied under Library folders, not the whole library, until you mean to back up everything. Use <strong class="font-semibold text-stone-100">Save and restart</strong> after changing those folders.</li>
+      <li>Set the cartridge capacity to the real size. An LTO-6 tape is about 2.4 TB. Leave redundancy at <span class="font-mono">1</span> until a second tape exists.</li>
+      <li>In the Jellyfin webhook plugin, send Playback start and Playback progress to <span class="font-mono">http://127.0.0.1:8787/webhook/jellyfin</span>. Enable episodes and send all properties.</li>
+      <li>Insert a blank cartridge you are willing to erase. On <a class="text-amber-300" href="/tapes">Tapes</a>, check the erase box and click <strong class="font-semibold text-stone-100">Format new cartridge</strong>. The first cartridge is registered as the primary.</li>
+      <li>On the <a class="text-amber-300" href="/library">Library</a> page, click <strong class="font-semibold text-stone-100">Rescan folders</strong>. Saving the folder list does not read the disks. The scan keeps going if you leave the page. Refresh Library to see the new files. The job queue fills with the oldest files first. Wait until those jobs say completed.</li>
+      <li>On <a class="text-amber-300" href="/library">Library</a>, offload one episode and play it in Jellyfin. You should see the placeholder, then a restore job. Play it again when that job completes.</li>
+    </ol>
+    <p>A second cartridge is covered under <a class="text-amber-300" href="#second-copy">Making the second copy</a>.</p>
+  </section>
+
+  <section id="everyday" class="space-y-3">
+    <h2 class="text-sm font-semibold uppercase tracking-widest text-stone-400">Everyday use</h2>
+    <p><a class="text-amber-300" href="/">Dashboard</a> shows the drive, the cache disk, and the job queue. The newest job is at the top. The worker still runs the highest-priority job, so the top row is the most recent one, not always the next one to run. Cancel a waiting job or retry a failed one from that list.</p>
+    <p><a class="text-amber-300" href="/library">Library</a> lists videos that are already in the catalog.</p>
+    <ul class="list-disc space-y-2 pl-5">
+      <li>Each row has one button. <strong class="font-semibold text-stone-100">Backup</strong> shows while a tape copy is missing. <strong class="font-semibold text-stone-100">Offload</strong> shows once that copy is on tape and the file is still on disk. <strong class="font-semibold text-stone-100">Restore</strong> shows after the file has been offloaded. A folder uses the same button for the videos inside it. If any of them still need a tape copy, the folder says Backup. Offload does not write the tape again.</li>
+      <li><strong class="font-semibold text-stone-100">Never offload</strong> keeps a show, season, or file on disk. Automatic offload skips it. Offload still works if you press it yourself. <strong class="font-semibold text-stone-100">Allow offload</strong> turns that back off.</li>
+      <li><strong class="font-semibold text-stone-100">Offload all</strong> and <strong class="font-semibold text-stone-100">Restore all</strong> do that for every eligible video. <strong class="font-semibold text-stone-100">Offload show</strong> does it for one series name.</li>
+    </ul>
+    <p><a class="text-amber-300" href="/tapes">Tapes</a> lists cartridges, free space, and each manifest. The tape estimate sits below the cartridge list. It counts the catalog at the current number of copies, uses free space on active cartridges first, and then says how many more cartridges are needed. Maximum space save and Balanced each build a map that keeps a show on one cartridge when it fits and uses movies to fill the gaps. Maximum space save fills a cartridge up to the safety buffer. Balanced leaves about 5% of the file space open on each cartridge for subtitles and files added later. The safety buffer is held back either way for the tape system. Building the plan does not write a tape. Backup on a planned cartridge asks whether to use the cartridge that already has files or a new tape, then queues that write. Writes fill the current cartridge up to the safety buffer before the next one starts. Sync inventory reads the barcode from the mounted tape. Rebuild mirrors queues the second copy. Vault marks a mirror cartridge as out of the building. Friend export makes a separate dub and does not count as the second copy.</p>
+    <p><a class="text-amber-300" href="/settings">Settings</a> changes the mode, the drive device, redundancy, and the Jellyfin URL. Saving a mode or drive device takes effect without a restart. Leave the API key blank to keep the current one.</p>
+  </section>
+
+  <section id="one-drive" class="space-y-3">
+    <h2 class="text-sm font-semibold uppercase tracking-widest text-stone-400">One drive</h2>
+    <p>Standalone mode never calls <span class="font-mono">mtx</span>. Point <span class="font-mono">Drive device</span> at the SCSI generic node LTFS opens, for example <span class="font-mono">/dev/sg5</span>. Leave <span class="font-mono">/dev/st</span> and <span class="font-mono">/dev/nst</span> unused while the tape is mounted.</p>
+    <ol class="list-decimal space-y-2 pl-5">
+      <li><strong class="font-semibold text-stone-100">Unmount</strong> releases the drive and leaves the cartridge in it.</li>
+      <li><strong class="font-semibold text-stone-100">Eject</strong> unmounts, then ejects the cartridge. Take that cartridge out before you work on another one.</li>
+      <li>Insert the next cartridge. If the drive will not accept it, the previous volume is still mounted. Unmount, then eject.</li>
+      <li><strong class="font-semibold text-stone-100">Confirm tape inserted</strong> tells JellyTape which barcode is loaded when the drive cannot read the label. Confirm by itself does not add a catalog row.</li>
+      <li><strong class="font-semibold text-stone-100">Sync inventory</strong> adds the barcode it can read from <span class="font-mono">TAPE_MANIFEST.txt</span> on the tape.</li>
+    </ol>
+    <p><strong class="font-semibold text-stone-100">Format new cartridge</strong> erases the cartridge that is in the drive. Check the erase box or it will refuse. The LTFS serial is the first 6 characters (<span class="font-mono">000162</span> for <span class="font-mono">000162L6</span>). The full barcode is stored on the tape and registered. A new barcode becomes a mirror when a primary is already in the catalog. Installing the LTFS package does not format anything.</p>
+  </section>
+
+  <section id="playback" class="space-y-3">
+    <h2 class="text-sm font-semibold uppercase tracking-widest text-stone-400">Playback from Jellyfin</h2>
+    <p>An offloaded video is a link to a shared 5-minute picture stored outside the library. It says the title is being retrieved from tape. Pressing play should send a webhook to <span class="font-mono">http://127.0.0.1:8787/webhook/jellyfin</span> for Playback start and Playback progress. JellyTape then copies the real file back and pins it for 48 hours.</p>
+    <p>The player keeps the placeholder it already opened. When the job says completed, play the episode again to get the real file. Settings chooses what else comes back with it: that episode only, the rest of the season, or the whole series. The halfway point still moves the next episode up when the scope is season or series.</p>
+    <p>Settings can also offload a video that has not been played for a number of months. 0 turns that off, and the disk-full limit still applies. A month is 30 days from the last playback webhook. A file that was just restored stays until its pin expires.</p>
+    <p>The webhook plugin must be a build that matches this Jellyfin version. Send all properties, and enable episodes. JellyTape accepts the plugin's double-encoded JSON. It matches the Jellyfin item id, then the file path, then the series, season, and episode.</p>
+  </section>
+
+  <section id="second-copy" class="space-y-3">
+    <h2 class="text-sm font-semibold uppercase tracking-widest text-stone-400">Making the second copy</h2>
+    <ol class="list-decimal space-y-2 pl-5">
+      <li>On Library, restore any episode that is still a placeholder. A placeholder cannot be copied onto the mirror while the primary tape is out of the drive.</li>
+      <li>Eject the primary cartridge. Insert the blank you are willing to erase.</li>
+      <li>Format that cartridge and check that its role on the Tapes page is <span class="font-mono">mirror</span>.</li>
+      <li>Set Redundancy to <span class="font-mono">2</span> and save. At <span class="font-mono">1</span>, Scan library will not queue a second copy.</li>
+      <li>Click <strong class="font-semibold text-stone-100">Rebuild mirrors</strong>. That writes the second copy from the files on disk onto the mirror tape.</li>
+    </ol>
+    <p>The second copy is never written onto the primary cartridge. Set <span class="font-mono">capacity_bytes</span> to the real size of the cartridge. An LTO-6 volume is about 2.4 TB, not 12 TB.</p>
+  </section>
+
+  <section id="troubleshoot" class="space-y-4">
+    <h2 class="text-sm font-semibold uppercase tracking-widest text-stone-400">Troubleshooting</h2>
+    <div class="space-y-2">
+      <h3 class="font-semibold text-stone-100">The dashboard says Insert tape</h3>
+      <p>A job is waiting for a barcode that is not mounted. Put that cartridge in the drive, then click Confirm tape inserted. If the tape is already in the drive, the volume may be unmounted. Confirm mounts it and reads <span class="font-mono">Barcode:</span> from the manifest. A typed barcode that does not match the manifest is rejected.</p>
+    </div>
+    <div class="space-y-2">
+      <h3 class="font-semibold text-stone-100">A job stays on processing</h3>
+      <p>A restart used to leave the in-progress job there, and the worker never picked it up again. Starting JellyTape now returns those jobs to pending. Restart the <span class="font-mono">jellytape</span> service if a row has been processing with no log activity. The log is <span class="font-mono">/var/lib/jellytape/jellytape.log</span>.</p>
+    </div>
+    <div class="space-y-2">
+      <h3 class="font-semibold text-stone-100">The mirror copy stopped on one episode</h3>
+      <p>That episode was usually the file being written when the service restarted. After the restart it should return to the queue and finish. The other episodes can already be on the mirror tape. Episode files that were placeholders are skipped until the real file is on disk and the primary tape is not required.</p>
+    </div>
+    <div class="space-y-2">
+      <h3 class="font-semibold text-stone-100">Jellyfin plays the picture and never asks for the file</h3>
+      <p>The placeholder has to be a video Jellyfin can open, which the shared 5-minute file is. If no restore job appears, the webhook did not match this catalog. Check that the plugin posts to JellyTape, that the show is inside <span class="font-mono">library_paths</span>, and that the episode has a Jellyfin item id on the Library row's file. A show that is not in the catalog is ignored. Play the episode again after the job completes.</p>
+    </div>
+    <div class="space-y-2">
+      <h3 class="font-semibold text-stone-100">Offload or Restore is missing</h3>
+      <p>Offload is only offered when the video is <span class="font-mono">online_backed_up</span> and a verified tape copy is in the library. Restore is only offered for an archived placeholder that has that tape copy. A file that is already queued says queued. A file with no tape copy is left on disk.</p>
+    </div>
+    <div class="space-y-2">
+      <h3 class="font-semibold text-stone-100">The drive will not eject, or the device is busy</h3>
+      <p>LTFS still has the device open. Click Unmount, wait until the drive line is empty, then Eject. <span class="font-mono">Cannot open device (16)</span> means the previous mount has not let go yet. Wait and retry. The drive device has to be the tape's SCSI generic node. A disk or a host adapter will not eject or format a cartridge.</p>
+    </div>
+    <div class="space-y-2">
+      <h3 class="font-semibold text-stone-100">Format fails or registers nothing</h3>
+      <p>The erase box has to be checked. The cartridge has to be in the drive, and the previous volume has to be unmounted. <span class="font-mono">mkltfs -s</span> must be 6 letters or digits. The button takes those from the barcode you type. Format erases only the cartridge that is loaded. Eject the primary tape first.</p>
+    </div>
+    <div class="space-y-2">
+      <h3 class="font-semibold text-stone-100">Restore finishes in the queue but the file is unchanged</h3>
+      <p>The <span class="font-mono">jellytape</span> user has to be in the <span class="font-mono">tape</span> group and in the group that can write the media folder. A permission error while writing the <span class="font-mono">.partial</span> file fails the copy. After adding the user to a group, restart the service so the new groups apply.</p>
+    </div>
+    <div class="space-y-2">
+      <h3 class="font-semibold text-stone-100">Scan library queues nothing for the second copy</h3>
+      <p>Redundancy is still 1, or the new tape was registered as another primary. Set redundancy to 2 only after a mirror tape exists, then use Rebuild mirrors for files that already have the first copy.</p>
+    </div>
+  </section>
+</article>
+{% endblock %}

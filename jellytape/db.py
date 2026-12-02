@@ -53,11 +53,23 @@ def _migrate(engine) -> None:
         statements.append("ALTER TABLE job_queue ADD COLUMN expected_barcode VARCHAR")
     if "detail" not in present:
         statements.append("ALTER TABLE job_queue ADD COLUMN detail VARCHAR")
-    if not statements:
-        return
+    add_updated = "updated_at" not in present
+    if add_updated:
+        statements.append("ALTER TABLE job_queue ADD COLUMN updated_at DATETIME")
     with engine.begin() as connection:
         for statement in statements:
             connection.execute(text(statement))
+        if add_updated:
+            connection.execute(text("UPDATE job_queue SET updated_at = created_at WHERE updated_at IS NULL"))
+        # A pending backup used to display the file's date. Once that job is
+        # aimed at a cartridge, give it a queue time of its own.
+        connection.execute(
+            text(
+                "UPDATE job_queue SET updated_at = CURRENT_TIMESTAMP "
+                "WHERE status = 'pending' AND target_tape_barcode IS NOT NULL "
+                "AND target_tape_barcode != '' AND updated_at = created_at"
+            )
+        )
 
 
 def reset_db() -> None:

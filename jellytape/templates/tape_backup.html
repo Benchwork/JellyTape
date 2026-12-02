@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}Back up tape {{ number }} · JellyTape{% endblock %}
+{% block body %}
+<div class="space-y-6">
+  {% include "partials/banner.html" %}
+  <section class="space-y-3">
+    <h1 class="text-lg font-semibold text-stone-100">Back up plan tape {{ number }}</h1>
+    <p class="text-sm text-stone-300">This queues the shows and movies planned for tape {{ number }} ({{ tape.used }}). Choose the cartridge that already has files, or a new tape. JellyTape writes this set before the other queued backups. It waits if that cartridge is not in the drive, and it stops at the {{ buffer }} safety buffer.</p>
+    <p class="text-sm text-stone-400"><a class="text-amber-300" href="/tapes">Back to tapes</a></p>
+  </section>
+
+  <form method="post" action="/ui/tapes/plan/{{ number }}/backup" class="space-y-4 rounded-lg border border-stone-800 p-4">
+    {% for cartridge in existing %}
+    <label class="flex items-start gap-3 text-sm text-stone-200">
+      <input class="mt-1" type="radio" name="destination" value="existing:{{ cartridge.barcode }}" required>
+      <span>
+        <span class="font-mono">{{ cartridge.barcode }}</span> already has files. {{ cartridge.free }} free. {{ cartridge.role }}{% if not cartridge.in_library %}, out of the drive{% endif %}.
+        {% if cartridge.free_bytes < tape.used_bytes %}
+        <span class="block text-amber-200">This cartridge is smaller than the plan. Files that do not fit wait for another tape.</span>
+        {% endif %}
+      </span>
+    </label>
+    {% endfor %}
+    <label class="flex items-start gap-3 text-sm text-stone-200">
+      <input class="mt-1" type="radio" name="destination" value="new" required {% if not existing %}checked{% endif %}>
+      <span class="space-y-2">
+        <span class="block">New tape</span>
+        <input name="new_barcode" placeholder="000163L6" class="w-full max-w-xs rounded border border-stone-700 bg-stone-950 px-3 py-2 font-mono text-sm">
+        <span class="block text-stone-400">Format the blank on the Tapes page first, then enter its barcode. JellyTape writes to it once that cartridge is in the drive.</span>
+      </span>
+    </label>
+    <button class="rounded bg-amber-400 px-3 py-2 text-sm font-semibold text-stone-950" type="submit">Start backup</button>
+  </form>
+</div>
+{% endblock %}

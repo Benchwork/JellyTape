@@ -78,5 +78,57 @@
       <button class="rounded border border-amber-700 px-3 py-2 text-sm text-amber-200" type="submit">Export to tapes</button>
     </form>
   </section>
+
+  <section id="estimate" class="space-y-3 rounded-lg border border-stone-800 p-4">
+    <h2 class="text-sm font-semibold uppercase tracking-widest text-stone-400">Tape estimate</h2>
+    <p class="text-sm text-stone-300">One copy of the catalog is {{ estimate.library }}. With {{ estimate.redundancy }} {{ 'copy' if estimate.redundancy == 1 else 'copies' }}, {{ estimate.remaining }} still has to be written. {{ estimate.stored }} is already on tape. Each cartridge holds {{ estimate.usable }} of files. Another {{ estimate.buffer }} on every cartridge is held back for the tape system, and the writer stops before using it. Active tapes still have {{ estimate.free }} of usable file space.</p>
+    <p class="text-sm text-stone-100">Additional tapes needed: <span class="font-semibold text-amber-200">{{ estimate.extra_tapes }}</span>. The whole library needs about <span class="font-semibold text-amber-200">{{ estimate.total_tapes }}</span> tapes if the cartridges started empty.</p>
+    {% if estimate.too_big %}<p class="text-sm text-red-300">{{ estimate.too_big }} file(s) are larger than one cartridge and cannot be written.</p>{% endif %}
+    <form method="post" action="/ui/tapes/plan" class="flex flex-wrap gap-2">
+      <button name="mode" value="tight" class="rounded bg-stone-100 px-3 py-2 text-sm font-semibold text-stone-950" type="submit">Maximum space save</button>
+      <button name="mode" value="balanced" class="rounded border border-stone-500 px-3 py-2 text-sm" type="submit">Balanced</button>
+    </form>
+    <p class="text-sm text-stone-400">Both plans keep a show on one cartridge when it fits, continue a larger show in episode order, and use movies to fill the gaps. Maximum space save fills each cartridge up to the safety buffer, so the spare room ends up on the last cartridge. Balanced spreads the library and keeps about 5% of the file space open on each cartridge for subtitles and files added later. A show that is larger than that still stays together. Building the plan does not write a tape. Backup on a planned cartridge queues that write after you choose the tape.</p>
+  </section>
+
+  {% if plan %}
+  <section id="plan" class="space-y-4">
+    <h2 class="text-sm font-semibold uppercase tracking-widest text-stone-400">Packing plan · {{ plan.mode_label }} · {{ plan.tape_count }} {{ 'tape' if plan.tape_count == 1 else 'tapes' }}</h2>
+    {% if plan.balanced %}
+    <p class="text-sm text-stone-400">File space is spread so each cartridge keeps room for subtitles and files added later. {{ plan.buffer }} on every cartridge is also held back for the tape system and is not part of the free space below.</p>
+    {% else %}
+    <p class="text-sm text-stone-400">Cartridges are filled up to the safety buffer. {{ plan.buffer }} on every cartridge is held back for the tape system and is not part of the free space below. Spare file space is on the last cartridge.</p>
+    {% endif %}
+    {% if plan.too_big %}
+    <p class="text-sm text-red-300">{{ plan.too_big|length }} file(s) are larger than one cartridge and are left out of the plan.{% for item in plan.too_big %} {{ item.name }} ({{ item.size }}).{% endfor %}</p>
+    {% endif %}
+    {% for tape in plan.tapes %}
+    <article class="space-y-2 rounded-lg border border-stone-800 p-4">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <h3 class="text-sm font-semibold text-stone-100">Tape {{ tape.number }} · {{ tape.percent }}% of file space</h3>
+        <a class="rounded bg-amber-400 px-3 py-2 text-sm font-semibold text-stone-950" href="/tapes/plan/{{ tape.number }}/backup">Backup</a>
+      </div>
+      <p class="text-sm text-stone-400">{{ tape.used }} of files. {{ tape.free }} open for more files. {{ plan.buffer }} held back for the tape system.</p>
+      {% if tape.shows %}
+      <ul class="space-y-1 text-sm text-stone-200">
+        {% for show in tape.shows %}
+        <li>{{ show.name }}{% if show.span %} · {{ show.span }}{% endif %} · {{ show.count }} {{ 'episode' if show.count == 1 else 'episodes' }} · {{ show.size }}</li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+      {% if tape.movie_count %}
+      <details class="text-sm text-stone-300">
+        <summary class="cursor-pointer">{{ tape.movie_count }} {{ 'movie fills' if tape.movie_count == 1 else 'movies fill' }} {{ tape.movie_size }}</summary>
+        <ul class="mt-2 space-y-1 pl-4">
+          {% for movie in tape.movies %}
+          <li>{{ movie.name }} · {{ movie.size }}</li>
+          {% endfor %}
+        </ul>
+      </details>
+      {% endif %}
+    </article>
+    {% endfor %}
+  </section>
+  {% endif %}
 </div>
 {% endblock %}

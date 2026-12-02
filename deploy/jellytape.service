@@ -10,7 +10,7 @@ WorkingDirectory=/var/lib/jellytape
 Environment=PYTHONPATH=/opt/jellytape
 Environment=JELLYTAPE_CONFIG=/etc/jellytape/config.yaml
 ExecStart=/opt/jellytape/.venv/bin/python -m jellytape
-Restart=on-failure
+Restart=always
 RestartSec=5
 
 [Install]

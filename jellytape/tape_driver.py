@@ -513,6 +513,20 @@ class StandaloneTapeDriver:
         self.alert: str | None = None
         self.expected_barcode: str | None = None
 
+    def _known_label(self) -> str | None:
+        """Keep a confirmed barcode when a busy volume cannot be read for a moment."""
+        if not self._label:
+            return None
+        if not self.hardware:
+            return self._label if self._mounted else None
+        try:
+            still_mounted = self.mount_point.is_mount()
+        except OSError:
+            still_mounted = False
+        if self._mounted or still_mounted:
+            return self._label
+        return None
+
     def current_label(self) -> str | None:
         with self._lock:
             if self.hardware:
@@ -530,7 +544,9 @@ class StandaloneTapeDriver:
                     if self.expected_barcode == found:
                         self.alert = None
                 else:
-                    self._label = None
+                    known = self._known_label()
+                    if known is None:
+                        self._label = None
             return self._label
 
     def request_tape(self, barcode: str) -> None:
@@ -555,6 +571,7 @@ class StandaloneTapeDriver:
                     if barcode and probed != barcode:
                         raise DriveError(f"mounted volume is {probed}, expected {barcode}")
                     self._label = probed
+                    self._mounted = True
                     self.alert = None
                     self.expected_barcode = None
                     return probed
@@ -624,7 +641,7 @@ class StandaloneTapeDriver:
                     self._label = found
                     self._mounted = True
                     return found
-                return None
+                return self._known_label()
             return self._label if self._mounted else None
 
     def load(self, barcode: str, drive_index: int) -> None:
@@ -711,9 +728,14 @@ class StandaloneTapeDriver:
 
     def _barcode_from_mount(self) -> str | None:
         manifest = self.mount_point / "TAPE_MANIFEST.txt"
-        if not manifest.is_file():
+        try:
+            if not manifest.is_file():
+                return None
+            text = manifest.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            logger.info("tape manifest is busy at %s", manifest)
             return None
-        for line in manifest.read_text(encoding="utf-8", errors="replace").splitlines():
+        for line in text.splitlines():
             if line.lower().startswith("barcode:"):
                 value = line.split(":", 1)[1].strip()
                 return value or None

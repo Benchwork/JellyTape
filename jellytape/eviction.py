@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import shutil
+from datetime import timedelta
 from pathlib import Path
 
 from sqlalchemy import select
@@ -87,7 +88,7 @@ def offload_if_on_tape(
     Returns ``offloaded`` or ``already``. A file with no in-library tape copy
     is left untouched.
     """
-    if item.file_category != FileCategory.video or item.never_evict:
+    if item.file_category != FileCategory.video:
         raise JellyTapeError(f"{item.local_path} cannot be offloaded")
     if item.status == InventoryStatus.archived:
         return "already"
@@ -115,3 +116,44 @@ def evict_until_safe(
         evicted.append(item.id)
         session.flush()
     return evicted
+
+
+def offload_unwatched(
+    session: Session,
+    config: AppConfig,
+    client: JellyfinClient | None = None,
+) -> list[int]:
+    """Offload videos that have not been played for the configured number of months.
+
+    ``0`` disables this pass. A month is 30 days. ``last_accessed`` is updated
+    when Jellyfin reports playback. A pin from a recent restore is left alone.
+    """
+    months = config.cache.idle_offload_months
+    if months <= 0:
+        return []
+    cutoff = utcnow() - timedelta(days=months * 30)
+    now = utcnow()
+    items = session.scalars(
+        select(MediaInventory)
+        .where(
+            MediaInventory.never_evict.is_(False),
+            MediaInventory.file_category == FileCategory.video,
+            MediaInventory.status == InventoryStatus.online_backed_up,
+        )
+        .options(selectinload(MediaInventory.locations).selectinload(MediaTapeLocation.tape))
+    ).all()
+    offloaded: list[int] = []
+    for item in items:
+        if item.pin_until is not None and item.pin_until > now:
+            continue
+        watched = item.last_accessed or item.created_at
+        if watched > cutoff:
+            continue
+        if len(verified_copy_numbers(item)) < config.tape.redundancy_count:
+            continue
+        if not has_in_library_verified_copy(item):
+            continue
+        evict_one(session, item, config, client)
+        offloaded.append(item.id)
+        session.flush()
+    return offloaded

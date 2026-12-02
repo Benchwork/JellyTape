@@ -9,9 +9,9 @@ import os
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
-from jellytape.catalog import OFF_LIMITS, choose_restore_locations, enqueue_restore, pin_for
+from jellytape.catalog import enqueue_restore, pin_for
 from jellytape.config import AppConfig
-from jellytape.models import FileCategory, InventoryStatus, MediaInventory, MediaTapeLocation, MediaType, Tape
+from jellytape.models import FileCategory, InventoryStatus, MediaInventory, MediaTapeLocation, MediaType
 from jellytape.util import utcnow
 
 logger = logging.getLogger(__name__)
@@ -134,26 +134,25 @@ def find_inventory(session: Session, payload: dict) -> MediaInventory | None:
     return None
 
 
-def _later_episodes(session: Session, item: MediaInventory) -> list[MediaInventory]:
-    if item.media_type != MediaType.episode or item.episode_number is None:
+def extra_restores(session: Session, config: AppConfig, item: MediaInventory) -> list[MediaInventory]:
+    """Other archived episodes to retrieve with the one that was requested."""
+    scope = config.cache.restore_scope
+    if scope == "episode" or item.media_type != MediaType.episode or not item.series_name:
         return []
-    query = (
-        select(MediaInventory)
-        .where(
-            MediaInventory.file_category == FileCategory.video,
-            MediaInventory.media_type == MediaType.episode,
-            MediaInventory.series_name == item.series_name,
-            MediaInventory.season_number == item.season_number,
-            MediaInventory.episode_number > item.episode_number,
-        )
-        .options(selectinload(MediaInventory.locations).selectinload(MediaTapeLocation.tape))
-        .order_by(MediaInventory.episode_number)
+    query = select(MediaInventory).where(
+        MediaInventory.file_category == FileCategory.video,
+        MediaInventory.media_type == MediaType.episode,
+        MediaInventory.series_name == item.series_name,
+        MediaInventory.id != item.id,
+        MediaInventory.status == InventoryStatus.archived,
     )
+    if scope == "season":
+        query = query.where(MediaInventory.season_number == item.season_number)
+    elif scope != "series":
+        return []
+    query = query.options(selectinload(MediaInventory.locations).selectinload(MediaTapeLocation.tape))
+    query = query.order_by(MediaInventory.season_number, MediaInventory.episode_number, MediaInventory.id)
     return list(session.scalars(query).all())
-
-
-def _on_same_tape(item: MediaInventory, barcode: str) -> bool:
-    return any(location.verified and location.tape_barcode == barcode for location in item.locations)
 
 
 def _queue_playback_restore(session: Session, config: AppConfig, item: MediaInventory, actions: list[str]) -> None:
@@ -161,21 +160,7 @@ def _queue_playback_restore(session: Session, config: AppConfig, item: MediaInve
         return
     enqueue_restore(session, item, priority=1, pin_until=pin_for(config.cache.user_restore_pin_hours))
     actions.append("restore:1")
-    if item.media_type != MediaType.episode:
-        return
-    chosen = choose_restore_locations(item)
-    if not chosen:
-        return
-    barcode = chosen[0].tape_barcode
-    tape = session.get(Tape, barcode)
-    usable = tape is not None and tape.in_library and tape.status not in OFF_LIMITS
-    if not usable:
-        return
-    for episode in _later_episodes(session, item):
-        if episode.status != InventoryStatus.archived:
-            continue
-        if not _on_same_tape(episode, barcode):
-            continue
+    for episode in extra_restores(session, config, item):
         enqueue_restore(session, episode, priority=3, pin_until=pin_for(config.cache.prefetch_pin_hours))
         actions.append(f"prefetch:{episode.id}")
 
@@ -218,9 +203,13 @@ def handle_webhook(session: Session, config: AppConfig, payload: dict) -> dict:
                 if nxt.pin_until is None or nxt.pin_until < extended:
                     nxt.pin_until = extended
                 actions.append(f"extend-pin:{nxt.id}")
-            elif nxt is not None and nxt.status in (
-                InventoryStatus.archived,
-                InventoryStatus.queued_restore,
+            elif (
+                nxt is not None
+                and config.cache.restore_scope != "episode"
+                and nxt.status in (
+                    InventoryStatus.archived,
+                    InventoryStatus.queued_restore,
+                )
             ):
                 # A season prefetch may already have queued this episode.
                 # Crossing 50% promotes that job to the lookahead priority.

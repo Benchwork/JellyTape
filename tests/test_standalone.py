@@ -255,6 +255,33 @@ def test_standalone_reuses_a_volume_that_is_already_mounted(tmp_path):
     assert driver.current_label() is None
 
 
+def test_a_busy_volume_keeps_the_confirmed_barcode(tmp_path, monkeypatch):
+    from jellytape.transfer import Transfer
+
+    cfg = make_config(tmp_path, redundancy_count=1)
+    cfg.tape.changer_mode = "standalone"
+    cfg.tape.dry_run = False
+    device = tmp_path / "sg5"
+    device.write_bytes(b"")
+    cfg.tape.drive_device = str(device)
+    mount = tmp_path / "mnt0"
+    mount.mkdir()
+    cfg.tape.drives[0].mount_point = str(mount)
+    (mount / "TAPE_MANIFEST.txt").write_text("Barcode: 000178L6\n", encoding="utf-8")
+    driver = StandaloneTapeDriver(cfg)
+    monkeypatch.setattr(type(driver.mount_point), "is_mount", lambda _self: True)
+    assert driver.current_label() == "000178L6"
+    (mount / "TAPE_MANIFEST.txt").unlink()
+    assert driver.current_label() == "000178L6"
+    assert driver.loaded_barcode(0) == "000178L6"
+    mounts = LibrarySession(driver)
+    assert mounts.mounted.get(0) is None
+    assert Transfer(cfg, mounts).preferred_barcode() == "000178L6"
+    driver._mounted = False
+    monkeypatch.setattr(type(driver.mount_point), "is_mount", lambda _self: False)
+    assert driver.current_label() is None
+
+
 def test_existing_job_queue_gains_columns(tmp_path):
     db_path = tmp_path / "legacy.db"
     connection = sqlite3.connect(db_path)

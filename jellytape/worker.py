@@ -12,7 +12,8 @@ from jellytape.catalog import recover_stuck_jobs
 from jellytape.config import AppConfig
 from jellytape.db import session_scope
 from jellytape.errors import TapeNotInserted
-from jellytape.eviction import evict_until_safe
+from jellytape.eviction import evict_until_safe, offload_unwatched
+from jellytape.ingest import queue_missing_backups
 from jellytape.jellyfin_client import JellyfinClient
 from jellytape.models import InventoryStatus, Job, JobStatus, JobType
 from jellytape.notify import notify_tape_needed
@@ -78,7 +79,9 @@ class Worker:
             if now - last_evict >= self.config.worker.eviction_interval_seconds:
                 try:
                     with session_scope() as session:
+                        queue_missing_backups(session, self.config, limit=40)
                         evict_until_safe(session, self.config, self.jellyfin)
+                        offload_unwatched(session, self.config, self.jellyfin)
                 except Exception:
                     logger.exception("eviction pass failed")
                 last_evict = now

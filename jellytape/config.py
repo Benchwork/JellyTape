@@ -51,6 +51,7 @@ class SimulatedTapeConfig:
 
 _ONE_GIB = 1024 * 1024 * 1024
 CHANGER_MODES = ("dry_run", "standalone", "library")
+RESTORE_SCOPES = ("episode", "season", "series")
 
 
 @dataclass
@@ -86,6 +87,8 @@ class CacheConfig:
     extend_online_pin_hours: int = 24
     prefetch_pin_hours: int = 24
     progress_threshold: float = 50.0
+    idle_offload_months: int = 0
+    restore_scope: str = "season"
 
 
 @dataclass
@@ -192,6 +195,8 @@ def config_from_dict(raw: dict, base_dir: Path | None = None) -> AppConfig:
             extend_online_pin_hours=int(cache_raw.get("extend_online_pin_hours", 24)),
             prefetch_pin_hours=int(cache_raw.get("prefetch_pin_hours", 24)),
             progress_threshold=float(cache_raw.get("progress_threshold", 50)),
+            idle_offload_months=int(cache_raw.get("idle_offload_months", 0)),
+            restore_scope=str(cache_raw.get("restore_scope", "season")),
         ),
         worker=WorkerConfig(
             enabled=bool(worker_raw.get("enabled", True)),
@@ -262,6 +267,10 @@ def validate_config(cfg: AppConfig) -> None:
         raise ValueError("capacity_bytes must be larger than safety_buffer_bytes")
     if not 0 < cfg.cache.high_water_mark <= 100:
         raise ValueError("high_water_mark must be between 0 and 100")
+    if cfg.cache.idle_offload_months < 0:
+        raise ValueError("idle_offload_months must be 0 or more")
+    if cfg.cache.restore_scope not in RESTORE_SCOPES:
+        raise ValueError("restore_scope must be episode, season, or series")
 
 
 def load_config(path: str | Path) -> AppConfig:
@@ -302,17 +311,33 @@ def save_config(cfg: AppConfig) -> None:
     tape["drive_device"] = cfg.tape.drive_device
     tape["changer_device"] = cfg.tape.changer_device
     tape["mkltfs_bin"] = cfg.tape.mkltfs_bin
+    drives_raw = tape.get("drives")
+    if not isinstance(drives_raw, list):
+        drives_raw = []
+        tape["drives"] = drives_raw
+    for index, drive in enumerate(cfg.tape.drives):
+        while len(drives_raw) <= index:
+            drives_raw.append({})
+        entry = drives_raw[index]
+        if not isinstance(entry, dict):
+            entry = {}
+            drives_raw[index] = entry
+        entry["device"] = drive.device
+        entry["mount_point"] = drive.mount_point
     jellyfin = raw.get("jellyfin")
     if not isinstance(jellyfin, dict):
         jellyfin = {}
         raw["jellyfin"] = jellyfin
     jellyfin["base_url"] = cfg.jellyfin.base_url
     jellyfin["api_key"] = cfg.jellyfin.api_key
+    jellyfin["library_paths"] = list(cfg.jellyfin.library_paths)
     cache = raw.get("cache")
     if not isinstance(cache, dict):
         cache = {}
         raw["cache"] = cache
     cache["high_water_mark"] = cfg.cache.high_water_mark
+    cache["idle_offload_months"] = cfg.cache.idle_offload_months
+    cache["restore_scope"] = cfg.cache.restore_scope
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
     cfg.config_path = str(path.resolve())

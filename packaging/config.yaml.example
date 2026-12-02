@@ -58,6 +58,8 @@ cache:
   extend_online_pin_hours: 24
   prefetch_pin_hours: 24
   progress_threshold: 50
+  idle_offload_months: 0
+  restore_scope: season
 
 worker:
   enabled: true

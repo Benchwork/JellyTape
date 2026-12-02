@@ -1,0 +1,56 @@
+<div class="divide-y divide-stone-800">
+  {% for node in nodes %}
+  {% if node.type == 'branch' %}
+  <details class="w-full" hx-get="/ui/library/node?{{ node.query }}" hx-trigger="toggle[event.target === this] once" hx-target="find .node-body" hx-swap="innerHTML">
+    <summary class="flex w-full cursor-pointer items-center gap-3 px-3 py-2 hover:bg-stone-900">
+      <span class="min-w-0 flex-1 truncate" title="{{ node.label }}">{{ node.label }}</span>
+      <span class="shrink-0 font-mono text-xs text-stone-500">{{ node.count }}</span>
+      <div class="flex shrink-0 flex-nowrap items-center gap-1" onclick="event.stopPropagation()">
+      {% if node.action == 'backup' %}
+      <form method="post" action="/ui/library/group/backup?{{ node.query }}"><button class="rounded bg-red-600 px-2 py-1 text-xs font-semibold text-white" type="submit">Backup</button></form>
+      {% elif node.action == 'offload' %}
+      <form method="post" action="/ui/library/group/offload?{{ node.query }}"><button class="rounded border border-amber-700 px-2 py-1 text-xs text-amber-200" type="submit">Offload</button></form>
+      {% elif node.action == 'restore' %}
+      <form method="post" action="/ui/library/group/restore?{{ node.query }}"><button class="rounded border border-sky-700 px-2 py-1 text-xs text-sky-200" type="submit">Restore</button></form>
+      {% endif %}
+      <form method="post" action="/ui/library/group/keep?{{ node.query }}&keep={{ '0' if node.kept else '1' }}"><button class="whitespace-nowrap rounded border border-stone-600 px-2 py-1 text-xs text-stone-300" type="submit">{{ 'Allow offload' if node.kept else 'Never offload' }}</button></form>
+      </div>
+    </summary>
+    <div class="node-body border-t border-stone-800"></div>
+  </details>
+  {% else %}
+  <div class="flex items-center gap-3 px-3 py-2">
+    <div class="min-w-0 flex-1">
+      <div class="truncate" title="{{ node.title }} {{ node.episode }}">{{ node.title }} {% if node.episode %}<span class="font-mono text-stone-400">{{ node.episode }}</span>{% endif %}</div>
+      <div class="truncate font-mono text-xs text-stone-500" title="{{ node.name }}">{{ node.name }}</div>
+    </div>
+    <div class="flex shrink-0 flex-nowrap items-center gap-2 text-sm">
+      <span class="whitespace-nowrap text-stone-400">{{ node.status }}</span>
+      <span class="whitespace-nowrap text-stone-500">{% if node.on_tape %}on tape{% else %}not on tape{% endif %}</span>
+      {% if node.action == 'backup' %}
+      <form method="post" action="/ui/library/{{ node.id }}/backup">
+        <button class="rounded bg-red-600 px-2 py-1 text-xs font-semibold text-white" type="submit">Backup</button>
+      </form>
+      {% elif node.action == 'offload' %}
+      <form method="post" action="/ui/library/{{ node.id }}/offload">
+        <button class="rounded border border-amber-700 px-2 py-1 text-xs text-amber-200" type="submit">Offload</button>
+      </form>
+      {% elif node.action == 'restore' %}
+      <form method="post" action="/ui/library/{{ node.id }}/restore">
+        <button class="rounded border border-sky-700 px-2 py-1 text-xs text-sky-200" type="submit">Restore</button>
+      </form>
+      {% elif node.status == 'queued_restore' %}
+      <span class="text-xs text-stone-500">queued</span>
+      {% elif node.status == 'restoring' %}
+      <span class="text-xs text-stone-500">restoring</span>
+      {% endif %}
+      <form method="post" action="/ui/library/{{ node.id }}/keep?keep={{ '0' if node.kept else '1' }}">
+        <button class="whitespace-nowrap rounded border border-stone-600 px-2 py-1 text-xs text-stone-300" type="submit">{{ 'Allow offload' if node.kept else 'Never offload' }}</button>
+      </form>
+    </div>
+  </div>
+  {% endif %}
+  {% else %}
+  <p class="px-3 py-6 text-sm text-stone-500">Nothing in this folder.</p>
+  {% endfor %}
+</div>

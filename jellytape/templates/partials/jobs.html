@@ -1,8 +1,16 @@
-<div id="jobs" hx-get="/partials/jobs" hx-trigger="every 3s" hx-swap="outerHTML" class="overflow-hidden rounded-lg border border-stone-800">
+<div id="jobs" hx-get="/partials/jobs" hx-trigger="every 3s" hx-swap="outerHTML">
+  <div class="mb-3 flex items-center justify-between">
+    <h2 class="text-sm font-semibold uppercase tracking-widest text-stone-400">Job queue <span class="ml-2 normal-case tracking-normal text-stone-200">{{ pending_count }} pending</span></h2>
+    <form method="post" action="/ui/ingest">
+      <input type="hidden" name="return_to" value="/">
+      <button class="rounded border border-stone-700 px-3 py-1 text-xs" type="submit">Scan library</button>
+    </form>
+  </div>
+  <div class="overflow-hidden rounded-lg border border-stone-800">
   <table class="w-full text-left text-sm">
     <thead class="bg-stone-900 text-xs uppercase tracking-widest text-stone-500">
       <tr>
-        <th class="px-3 py-2">When</th>
+        <th class="px-3 py-2">Updated</th>
         <th class="px-3 py-2">Job</th>
         <th class="px-3 py-2">Status</th>
         <th class="px-3 py-2">File</th>
@@ -36,4 +44,5 @@
       {% endfor %}
     </tbody>
   </table>
+  </div>
 </div>

@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Settings · JellyTape{% endblock %}
 {% block body %}
-<form method="post" action="/settings" class="grid max-w-xl gap-4">
+<form method="post" action="/settings" class="grid max-w-3xl gap-4">
   <label class="grid gap-1 text-sm">
     <span class="text-stone-400">Changer mode</span>
     <select name="changer_mode" class="rounded border border-stone-700 bg-stone-900 px-3 py-2">
@@ -14,6 +14,17 @@
     <span class="text-stone-400">Drive device</span>
     <input name="drive_device" value="{{ config.tape.drive_device }}" class="rounded border border-stone-700 bg-stone-900 px-3 py-2 font-mono">
   </label>
+  <label class="grid gap-1 text-sm">
+    <span class="text-stone-400">Tape mount</span>
+    <input name="mount_point" value="{{ config.tape.drives[0].mount_point if config.tape.drives else '/mnt/ltfs0' }}" class="rounded border border-stone-700 bg-stone-900 px-3 py-2 font-mono">
+  </label>
+  {% if config.tape.drive_count > 1 and config.tape.drives|length > 1 %}
+  <label class="grid gap-1 text-sm">
+    <span class="text-stone-400">Second tape mount</span>
+    <input name="mount_point_2" value="{{ config.tape.drives[1].mount_point }}" class="rounded border border-stone-700 bg-stone-900 px-3 py-2 font-mono">
+  </label>
+  {% endif %}
+  <p class="text-xs text-stone-500">LTFS is mounted on this folder. Saving a new folder unmounts the current volume, and the next mount uses the new path.</p>
   <label class="grid gap-1 text-sm">
     <span class="text-stone-400">Changer device</span>
     <input name="changer_device" value="{{ config.tape.changer_device }}" class="rounded border border-stone-700 bg-stone-900 px-3 py-2 font-mono">
@@ -32,6 +43,43 @@
       <input name="high_water_mark" type="number" min="1" max="100" step="0.1" value="{{ config.cache.high_water_mark }}" class="rounded border border-stone-700 bg-stone-900 px-3 py-2">
     </label>
   </div>
+  <div class="grid grid-cols-2 gap-3">
+    <label class="grid gap-1 text-sm">
+      <span class="text-stone-400">Offload if unwatched (months)</span>
+      <input name="idle_offload_months" type="number" min="0" value="{{ config.cache.idle_offload_months }}" class="rounded border border-stone-700 bg-stone-900 px-3 py-2">
+    </label>
+    <label class="grid gap-1 text-sm">
+      <span class="text-stone-400">Restore scope</span>
+      <select name="restore_scope" class="rounded border border-stone-700 bg-stone-900 px-3 py-2">
+        {% for scope in ["episode", "season", "series"] %}
+        <option value="{{ scope }}" {% if config.cache.restore_scope == scope %}selected{% endif %}>{{ scope }}</option>
+        {% endfor %}
+      </select>
+    </label>
+  </div>
+  <p class="text-xs text-stone-500">0 months leaves files on disk until the disk fills. A month is 30 days, counted from the last Jellyfin playback of that video. A restore pin keeps a just-retrieved file until the pin expires. Episode restores only the file you played. Season and series also queue the other archived episodes. At the halfway mark, season and series still bring the next episode forward.</p>
+  <div class="grid gap-2">
+    <div class="flex items-center justify-between gap-3">
+      <span class="text-sm text-stone-400">Library folders</span>
+      <button id="add-library-folder" class="rounded border border-stone-600 px-3 py-1 text-xs text-stone-200" type="button">Add folder</button>
+    </div>
+    <input type="hidden" name="library_paths_form" value="1">
+    <div id="library-folder-rows" class="grid gap-2">
+      {% for path in config.jellyfin.library_paths %}
+      <div class="flex gap-2">
+        <input name="library_paths" value="{{ path }}" class="min-w-0 flex-1 rounded border border-stone-700 bg-stone-900 px-3 py-2 font-mono text-sm">
+        <button class="rounded border border-stone-600 px-3 py-2 text-xs text-stone-300" type="button" onclick="this.parentElement.remove()">Remove</button>
+      </div>
+      {% endfor %}
+    </div>
+    <p class="text-xs text-stone-500">One folder per row. Saving stores this list. It does not read the disks. On Library, press Rescan folders to add the files in these folders.</p>
+  </div>
+  <template id="library-folder-template">
+    <div class="flex gap-2">
+      <input name="library_paths" value="" placeholder="/srv/storage/shows/Show Name" class="min-w-0 flex-1 rounded border border-stone-700 bg-stone-900 px-3 py-2 font-mono text-sm">
+      <button class="rounded border border-stone-600 px-3 py-2 text-xs text-stone-300" type="button" onclick="this.parentElement.remove()">Remove</button>
+    </div>
+  </template>
   <label class="grid gap-1 text-sm">
     <span class="text-stone-400">Jellyfin URL</span>
     <input name="jellyfin_base_url" value="{{ config.jellyfin.base_url }}" class="rounded border border-stone-700 bg-stone-900 px-3 py-2">
@@ -45,6 +93,18 @@
     <input name="ntfy_webhook_url" value="{{ config.ntfy_webhook_url }}" placeholder="https://ntfy.sh/jellytape" class="rounded border border-stone-700 bg-stone-900 px-3 py-2">
   </label>
   <p class="text-xs text-stone-500">Saving rewrites <span class="font-mono">config.yaml</span> and drops comments. Changing changer mode or the drive device swaps the driver immediately.</p>
-  <button class="w-fit rounded bg-amber-400 px-4 py-2 text-sm font-semibold text-stone-950" type="submit">Save settings</button>
+  <div class="flex flex-wrap gap-2">
+    <button class="w-fit rounded bg-amber-400 px-4 py-2 text-sm font-semibold text-stone-950" type="submit" name="action" value="save">Save settings</button>
+    <button class="w-fit rounded border border-amber-400 px-4 py-2 text-sm font-semibold text-amber-200" type="submit" name="action" value="restart">Save and restart</button>
+  </div>
 </form>
+<script>
+  document.getElementById("add-library-folder").addEventListener("click", function () {
+    var row = document.getElementById("library-folder-template").content.cloneNode(true);
+    document.getElementById("library-folder-rows").appendChild(row);
+  });
+  {% if restarting %}
+  setTimeout(function () { window.location = "/settings?notice=JellyTape%20restarted."; }, 8000);
+  {% endif %}
+</script>
 {% endblock %}

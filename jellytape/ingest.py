@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from jellytape.config import AppConfig
 from jellytape.jellyfin_client import JellyfinClient
@@ -24,7 +24,7 @@ from jellytape.models import (
     MediaType,
 )
 from jellytape.placeholders import is_ignored_library_file
-from jellytape.util import file_created_at, parse_datetime
+from jellytape.util import file_created_at, parse_datetime, utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -60,21 +60,34 @@ class _Group:
         return (self.video.created_at, self.video.local_path)
 
 
-def scan_files(library_roots: list[str]) -> list[Path]:
+def scan_files(library_roots: list[str], problems: list[str] | None = None) -> list[Path]:
     found: list[Path] = []
     for root_text in library_roots:
         root = Path(root_text)
         if not root.exists():
+            message = f"{root} does not exist"
             logger.warning("library path does not exist: %s", root)
+            if problems is not None:
+                problems.append(message)
             continue
-        for dirpath, dirnames, filenames in os.walk(root):
-            dirnames[:] = [name for name in dirnames if not name.startswith(".")]
-            for filename in filenames:
-                path = Path(dirpath) / filename
-                if is_ignored_library_file(path):
-                    continue
-                if path.suffix.lower() in VIDEO_EXTENSIONS or path.suffix.lower() in SIDECAR_EXTENSIONS:
-                    found.append(path)
+
+        def remember(exc: OSError, folder: Path = root) -> None:
+            message = f"{exc.filename or folder} could not be read: {exc.strerror or exc}"
+            logger.warning("library scan skipped %s", message)
+            if problems is not None:
+                problems.append(message)
+
+        try:
+            for dirpath, dirnames, filenames in os.walk(root, onerror=remember):
+                dirnames[:] = [name for name in dirnames if not name.startswith(".")]
+                for filename in filenames:
+                    path = Path(dirpath) / filename
+                    if is_ignored_library_file(path):
+                        continue
+                    if path.suffix.lower() in VIDEO_EXTENSIONS or path.suffix.lower() in SIDECAR_EXTENSIONS:
+                        found.append(path)
+        except OSError as exc:
+            remember(exc)
     return found
 
 
@@ -173,9 +186,17 @@ def ingest_library(
     config: AppConfig,
     jellyfin_items: list[dict] | None = None,
     client: JellyfinClient | None = None,
+    paths: list[Path] | None = None,
+    problems: list[str] | None = None,
 ) -> dict:
-    """Scan library folders and queue Primary then Mirror writes, oldest title first."""
-    paths = scan_files(config.jellyfin.library_paths)
+    """Scan library folders and queue Primary then Mirror writes, oldest title first.
+
+    ``paths`` lets the caller walk the disks before opening the database, so a
+    large library does not hold the database lock during the walk.
+    """
+    noted = list(problems or [])
+    if paths is None:
+        paths = scan_files(config.jellyfin.library_paths, noted)
     if jellyfin_items is None and client is not None and client.enabled:
         try:
             jellyfin_items = client.list_media()
@@ -233,7 +254,8 @@ def ingest_library(
             created += 1
         else:
             row.file_category = category
-            row.never_evict = category == FileCategory.sidecar
+            if category == FileCategory.sidecar:
+                row.never_evict = True
             if row.status != InventoryStatus.archived:
                 row.file_size_bytes = size
             if row.media_type == MediaType.other:
@@ -306,4 +328,120 @@ def ingest_library(
         created,
         jobs_queued,
     )
-    return {"scanned": len(paths), "created": created, "jobs_queued": jobs_queued}
+    return {"scanned": len(paths), "created": created, "jobs_queued": jobs_queued, "problems": noted}
+
+
+def queue_missing_backups(
+    session: Session,
+    config: AppConfig,
+    inventory_ids: list[int] | None = None,
+    limit: int | None = None,
+) -> int:
+    """Queue tape copies that are still missing, oldest playback first.
+
+    Automatic passes use ``limit`` so a large library is written steadily.
+    Files are copied before the unwatched offload can remove them.
+    """
+    query = (
+        select(MediaInventory)
+        .where(
+            MediaInventory.file_category == FileCategory.video,
+            MediaInventory.status.in_((InventoryStatus.unbacked, InventoryStatus.online_backed_up)),
+        )
+        .options(selectinload(MediaInventory.locations))
+    )
+    if inventory_ids is not None:
+        if not inventory_ids:
+            return 0
+        query = query.where(MediaInventory.id.in_(inventory_ids))
+    items = list(session.scalars(query).all())
+    items.sort(key=lambda item: (item.last_accessed or item.created_at, item.created_at, item.id))
+    queued = 0
+    redundancy = config.tape.redundancy_count
+    for item in items:
+        for copy_number in range(1, redundancy + 1):
+            if _has_verified_copy(session, item.id, copy_number):
+                continue
+            if _has_pending_archive(session, item.id, copy_number):
+                continue
+            session.add(
+                Job(
+                    job_type=JobType.archive_write,
+                    inventory_id=item.id,
+                    target_copy_number=copy_number,
+                    priority=4,
+                    status=JobStatus.pending,
+                    created_at=item.created_at,
+                )
+            )
+            queued += 1
+            if limit is not None and queued >= limit:
+                return queued
+    return queued
+
+
+def queue_planned_backup(session: Session, config: AppConfig, inventory_ids: list[int], barcode: str) -> int:
+    """Queue one copy of each planned file onto a chosen cartridge.
+
+    Pending backups that were not aimed at a tape are pointed at this cartridge
+    and run ahead of the general queue. Files that already have a copy are skipped.
+    """
+    if not inventory_ids:
+        return 0
+    items = session.scalars(
+        select(MediaInventory)
+        .where(MediaInventory.id.in_(inventory_ids))
+        .options(selectinload(MediaInventory.locations))
+    ).all()
+    queued = 0
+    redundancy = max(1, config.tape.redundancy_count)
+    for item in items:
+        if item.status == InventoryStatus.archived:
+            continue
+        for copy_number in range(1, redundancy + 1):
+            if _has_verified_copy(session, item.id, copy_number):
+                continue
+            inflight = session.scalars(
+                select(Job).where(
+                    Job.inventory_id == item.id,
+                    Job.job_type == JobType.archive_write,
+                    Job.target_copy_number == copy_number,
+                    Job.status.in_(
+                        (JobStatus.pending, JobStatus.processing, JobStatus.waiting_for_tape)
+                    ),
+                )
+            ).all()
+            if any((job.target_tape_barcode or "") == barcode for job in inflight):
+                break
+            untargeted = next(
+                (
+                    job
+                    for job in inflight
+                    if job.status == JobStatus.pending and not (job.target_tape_barcode or "").strip()
+                ),
+                None,
+            )
+            if untargeted is not None:
+                untargeted.target_tape_barcode = barcode
+                untargeted.expected_barcode = barcode
+                untargeted.priority = 2
+                untargeted.updated_at = utcnow()
+                queued += 1
+                break
+            if inflight:
+                break
+            session.add(
+                Job(
+                    job_type=JobType.archive_write,
+                    inventory_id=item.id,
+                    target_copy_number=copy_number,
+                    target_tape_barcode=barcode,
+                    expected_barcode=barcode,
+                    priority=2,
+                    status=JobStatus.pending,
+                    created_at=item.created_at,
+                )
+            )
+            queued += 1
+            break
+    return queued

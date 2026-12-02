@@ -10,7 +10,7 @@ from sqlalchemy.orm import selectinload
 
 from jellytape.catalog import apply_sync, plan_mirror_rebuilds, vault_tapes
 from jellytape.db import session_scope
-from jellytape.eviction import evict_until_safe
+from jellytape.eviction import evict_until_safe, offload_unwatched
 from jellytape.ingest import ingest_library
 from jellytape.models import (
     FileCategory,
@@ -516,6 +516,48 @@ def test_export_of_archived_title_reads_tape_and_leaves_placeholder(env: Library
     assert exported.read_bytes() == original
     assert media["movie"].read_bytes() != original
     assert rows_status("Zed (1990).mkv") == InventoryStatus.archived
+
+
+def test_unwatched_videos_offload_after_the_configured_months(env: LibraryEnv):
+    media = seed_library(env)
+    sync(env)
+    run_ingest(env, media["items"])
+    env.worker.process_available()
+    old = utcnow() - timedelta(days=200)
+    with session_scope() as session:
+        rows = list(session.scalars(select(MediaInventory).where(MediaInventory.file_category == FileCategory.video)))
+        rows[0].last_accessed = old
+        rows[1].last_accessed = utcnow()
+        rows[1].pin_until = None
+        held = rows[2]
+        held.last_accessed = old
+        held.pin_until = utcnow() + timedelta(days=2)
+        held_id = held.id
+        stale_id = rows[0].id
+        fresh_id = rows[1].id
+        env.cfg.cache.idle_offload_months = 0
+        assert offload_unwatched(session, env.cfg) == []
+        env.cfg.cache.idle_offload_months = 6
+        offloaded = offload_unwatched(session, env.cfg)
+    assert offloaded == [stale_id]
+    with session_scope() as session:
+        assert session.get(MediaInventory, stale_id).status == InventoryStatus.archived
+        assert session.get(MediaInventory, fresh_id).status == InventoryStatus.online_backed_up
+        assert session.get(MediaInventory, held_id).status == InventoryStatus.online_backed_up
+
+
+def test_restore_scope_episode_does_not_queue_the_season(env: LibraryEnv):
+    media = seed_library(env)
+    sync(env)
+    run_ingest(env, media["items"])
+    env.worker.process_available()
+    with session_scope() as session:
+        evict_until_safe(session, env.cfg, usage_fn=lambda: 99)
+        env.cfg.cache.restore_scope = "episode"
+        start = handle_webhook(session, env.cfg, {"NotificationType": "PlaybackStart", "ItemId": "ep1"})
+        jobs = session.scalars(select(Job).where(Job.job_type == JobType.restore)).all()
+    assert start["actions"] == ["restore:1"]
+    assert len(jobs) == 1
 
 
 def _ids_for(path) -> list[int]:

@@ -9,7 +9,7 @@ mkdir -p /var/lib/jellytape /etc/jellytape
 chown jellytape:jellytape /var/lib/jellytape
 if [ -f /etc/jellytape/config.yaml ]; then
     chown root:jellytape /etc/jellytape/config.yaml
-    chmod 640 /etc/jellytape/config.yaml
+    chmod 660 /etc/jellytape/config.yaml
 fi
 
 rm -rf /opt/jellytape/.venv

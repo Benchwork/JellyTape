@@ -39,11 +39,11 @@ Either script creates `.venv`, installs `requirements.txt`, and runs `python -m 
 On Debian or Ubuntu, install the release package instead of copying the tree by hand. Each package matches one Python minor version:
 
 ```sh
-# Debian 13, Python 3.13
+# Debian 13, Python 3.13. The 0.4.0 package is not built yet; 0.3.0 is the current one.
 sudo apt install ./jellytape_0.3.0-1_amd64.deb
 
 # Debian 12, Python 3.11
-sudo apt install ./jellytape_0.3.0-1_debian12_amd64.deb
+sudo apt install ./jellytape_0.4.0-1_debian12_amd64.deb
 ```
 
 The package is built for one Python minor version and one CPU architecture (the machine that ran `packaging/build-deb.sh`). It unpacks to `/opt/jellytape`, creates a virtualenv from the bundled wheels, and installs `jellytape.service`. Configuration is `/etc/jellytape/config.yaml`. The catalog and staging files live in `/var/lib/jellytape`. The service runs as the `jellytape` user. `apt purge jellytape` removes that catalog directory. Rebuild the package with `sh packaging/build-deb.sh` on a Debian or Ubuntu host that has `python3-pip` and `dpkg-deb`.
@@ -100,7 +100,7 @@ alongside its `.srt`, `.nfo`, and artwork. Filenames are not rewritten.
 
 ## First-run sequence
 
-1. Edit `jellyfin.library_paths`, `jellyfin.api_key`, and `cache.disk_path`.
+1. On Settings, set the Jellyfin URL, API key, and library folders, then use Save and restart. `cache.disk_path` stays in `config.yaml`.
 2. On a robot, set `changer_mode: library`, `changer_device`, `capacity_bytes`, and the drive devices. For a single external drive set `changer_mode: standalone` and `tape.drive_device`. Leave `changer_mode: dry_run` when there is no drive.
 3. Start the daemon.
 4. Register the cartridges that are physically in the library:
@@ -224,6 +224,7 @@ The pages are Jinja2, HTMX, and the Tailwind CDN. There is no frontend build.
 - `/library` lists catalog videos. **Offload** swaps in the shared placeholder when a tape copy already exists. **Restore** queues the copy back. **Offload all**, **Restore all**, and **Offload show** apply those actions in bulk.
 - `/tapes` lists cartridges, free space, and each manifest. From here you can vault selected mirror tapes, rebuild missing in-library mirrors, unmount, eject, format a new cartridge, and export a series onto spare tapes.
 - `/settings` edits `changer_mode`, `drive_device`, `changer_device`, `drive_count`, `redundancy_count`, `high_water_mark`, the Jellyfin URL and API key, and `ntfy_webhook_url`. Saving rewrites `config.yaml` (comments are dropped). A mode or drive-device change swaps the driver without a restart. Leave the API key blank to keep the current one.
+- `/help` is the operator guide: everyday use and troubleshooting. The API reference stays at `/docs`.
 
 ## HTTP API
 
