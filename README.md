@@ -60,7 +60,7 @@ sudo apt install ./ltfs_2.4.9.0-1_debian13_amd64.deb
 sudo usermod -aG tape jellytape
 ```
 
-The Debian 12 package is linked against `libfuse2`, `libicu72`, `libperl5.36`, and `libsnmp40`. The Debian 13 package is linked against `libfuse2t64`, `libicu76`, `libperl5.40`, `libsnmp40t64`, and `libssl3t64`. Add `jellytape` to the `tape` group so it can open `/dev/sg*` and `/dev/nst*`, then restart the service. LTFS mounts through the SCSI generic device (`/dev/sgN`). Leave `/dev/st` and `/dev/nst` unused while the volume is mounted. Rebuild a Debian 13 package with `sh packaging/build-ltfs-from-source.sh` inside Debian 13. On a machine that already has LTFS installed, `sh packaging/build-ltfs-deb.sh` packs that install for Debian 12.
+The Debian 12 package is linked against `libfuse2`, `libicu72`, `libperl5.36`, and `libsnmp40`. The Debian 13 package depends on `libfuse2t64`, `libicu76`, `libsnmp40t64`, `libxml2`, `libuuid1`, and `fuse`. Add `jellytape` to the `tape` group so it can open `/dev/sg*` and `/dev/nst*`, then restart the service. LTFS mounts through the SCSI generic device (`/dev/sgN`). Leave `/dev/st` and `/dev/nst` unused while the volume is mounted. Rebuild a Debian 13 package with `sh packaging/build-ltfs-from-source.sh` inside Debian 13. On a machine that already has LTFS installed, `sh packaging/build-ltfs-deb.sh` packs that install for Debian 12.
 
 On Windows the same venv process can be registered with NSSM; the start script has the command.
 
