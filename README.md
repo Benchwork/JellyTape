@@ -48,14 +48,19 @@ sudo apt install ./jellytape_0.4.0-1_debian12_amd64.deb
 
 The package is built for one Python minor version and one CPU architecture (the machine that ran `packaging/build-deb.sh`). It unpacks to `/opt/jellytape`, creates a virtualenv from the bundled wheels, and installs `jellytape.service`. Configuration is `/etc/jellytape/config.yaml`. The catalog and staging files live in `/var/lib/jellytape`. The service runs as the `jellytape` user. `apt purge jellytape` removes that catalog directory. Rebuild the package with `sh packaging/build-deb.sh` on a Debian or Ubuntu host that has `python3-pip` and `dpkg-deb`.
 
-Debian 12 does not ship `ltfs` or `mkltfs`. The release includes a separate package built from Linear Tape File System 2.4.9.0 (format specification 2.4.0). It installs the compiled `ltfs`, `mkltfs`, and `ltfsck` binaries under `/usr/local` and does not format a cartridge:
+Debian does not ship `ltfs` or `mkltfs`. The release includes a separate package built from Linear Tape File System 2.4.9.0 (format specification 2.4.0). It installs the compiled `ltfs`, `mkltfs`, and `ltfsck` binaries under `/usr/local` and does not format a cartridge:
 
 ```sh
+# Debian 12
 sudo apt install ./ltfs_2.4.9.0-1_debian12_amd64.deb
+
+# Debian 13
+sudo apt install ./ltfs_2.4.9.0-1_debian13_amd64.deb
+
 sudo usermod -aG tape jellytape
 ```
 
-That package is linked against Debian 12 libraries (`libfuse2`, `libicu72`, `libperl5.36`, `libsnmp40`). Add `jellytape` to the `tape` group so it can open `/dev/sg*` and `/dev/nst*`, then restart the service. LTFS mounts through the SCSI generic device (`/dev/sgN`). Leave `/dev/st` and `/dev/nst` unused while the volume is mounted. Rebuild the package on a machine that already has this LTFS install with `sh packaging/build-ltfs-deb.sh`.
+The Debian 12 package is linked against `libfuse2`, `libicu72`, `libperl5.36`, and `libsnmp40`. The Debian 13 package is linked against `libfuse2t64`, `libicu76`, `libperl5.40`, `libsnmp40t64`, and `libssl3t64`. Add `jellytape` to the `tape` group so it can open `/dev/sg*` and `/dev/nst*`, then restart the service. LTFS mounts through the SCSI generic device (`/dev/sgN`). Leave `/dev/st` and `/dev/nst` unused while the volume is mounted. Rebuild a Debian 13 package with `sh packaging/build-ltfs-from-source.sh` inside Debian 13. On a machine that already has LTFS installed, `sh packaging/build-ltfs-deb.sh` packs that install for Debian 12.
 
 On Windows the same venv process can be registered with NSSM; the start script has the command.
 

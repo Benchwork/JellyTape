@@ -1,0 +1,17 @@
+name: Build LTFS for Debian 13
+
+on:
+  workflow_dispatch:
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile LTFS 2.4.9.0 inside Debian 13
+        run: docker run --rm -v "${{ github.workspace }}:/src" -w /src debian:trixie sh packaging/build-ltfs-from-source.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ltfs-debian13-amd64
+          path: dist/ltfs_*debian13*.deb
+          if-no-files-found: error
