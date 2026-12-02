@@ -56,9 +56,21 @@ if [ -f "$stage/usr/local/etc/ltfs.conf" ]; then
     echo /usr/local/etc/ltfs.conf > "$stage/DEBIAN/conffiles"
 fi
 
-bins=$(find "$stage/usr/local/bin" "$stage/usr/local/lib" -type f -print)
+mkdir -p "$work/debian"
+cat > "$work/debian/control" << EOF
+Source: ltfs
+Package: ltfs
+Architecture: any
+Description: placeholder so dpkg-shlibdeps can run
+EOF
+elfs=
+for candidate in $(find "$stage/usr/local/bin" "$stage/usr/local/lib" -type f -print); do
+    if file -b "$candidate" | grep -q ELF; then
+        elfs="$elfs $candidate"
+    fi
+done
 # shellcheck disable=SC2086
-depends=$(dpkg-shlibdeps -O --ignore-missing-info -l"$stage/usr/local/lib" $bins | sed -n 's/^shlibs:Depends=//p')
+depends=$(cd "$work" && dpkg-shlibdeps -O --ignore-missing-info -l"$stage/usr/local/lib" $elfs | sed -n 's/^shlibs:Depends=//p')
 if [ -z "$depends" ]; then
     echo "could not determine shared library dependencies" >&2
     exit 1
